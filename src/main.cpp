@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include "SPIFFS.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <EEPROM.h>
@@ -7,7 +6,7 @@
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
 #include <DNSServer.h>
-
+#include "SPIFFS.h"
 // EEPROM-Konfiguration
 #define EEPROM_SIZE 512
 #define SSID_ADDR 0
@@ -16,7 +15,7 @@
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 // Versionierung
-const char* FW_VERSION = "2025.5.00802";
+const char* FW_VERSION = "2025.5.00806";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // Netzwerk-Konfiguration
@@ -222,310 +221,13 @@ String generatePage() {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#6200EE">
   <link rel="manifest" href="/manifest.json">
-
+  <link rel="stylesheet" href="/style.css">
   <link rel="icon" href="data:image/png;base64,)rawliteral";
 
   html += logo_192_base64; // Verwende das 192x192 Icon als Favicon
   html += R"rawliteral(" type="image/png">
   <title>TrailLight Pro</title>
   <link href="https://fonts.googleapis.com/css2?family=Roboto&display=swap" rel="stylesheet">
-  <style>
-    body {
-      font-family: 'Roboto', sans-serif;
-      background: #ECEFF1;
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      min-height: 100vh;
-    }
-    header {
-      background-color: #DDDDDD;
-      padding: 10px;
-      display: flex;
-      align-items: center;
-      color: black;
-    }
-    header img {
-      height: 50px;
-      margin-right: 10px;
-    }
-    header h1 {
-      font-size: 24px;
-      margin: 0;
-    }
-    footer {
-      background: #6200EE;
-      color: white;
-      text-align: center;
-      padding: 10px;
-      font-size: 14px;
-      margin-top: auto;
-      box-shadow: 0 -2px 8px rgba(0,0,0,0.2);
-    }
-    .container {
-      background: #CFD8DC;
-      flex: 1;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-    .button {
-      background: #3700B3;
-      color: white;
-      border: none;
-      border-radius: 12px;
-      padding: 20px;
-      margin: 10px;
-      font-size: 20px;
-      width: 90%;
-      max-width: 400px;
-      cursor: pointer;
-      transition: background 0.3s, transform 0.2s, box-shadow 0.3s;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-    }
-    .button.off {
-      background: #FFFFFF;
-      color: #333;
-    }
-    .button:active {
-      transform: scale(0.97);
-    }
-    .settings-btn {
-      background: transparent;
-      border: none;
-      font-size: 24px;
-      margin-left: auto;
-      cursor: pointer;
-    }
-  .modal {
-    display: none;
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 85%; /* 80-90% Breite */
-    max-width: 800px;
-    background: white;
-    padding: 20px;
-    border-radius: 8px;
-    box-shadow: 0 0 20px rgba(0,0,0,0.3);
-    z-index: 1000;
-  }
-  
-  .modal-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-bottom: 1px solid #ddd;
-    padding-bottom: 10px;
-    margin-bottom: 15px;
-  }
-  
-  .close-btn {
-    background: none;
-    border: none;
-    font-size: 24px;
-    cursor: pointer;
-    color: #666;
-  }
-  
-    /* Zentrierter Container */
-  .modal-content {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 20px;
-  }
-  
-  /* Material Input mit Zentrierung */
-  .input-container {
-    width: 90%;
-    max-width: 300px;
-    margin: 25px 0;
-  }
-  
-  .mdc-text-field {
-    width: 100%;
-    position: relative;
-  }
-  
-  .mdc-text-field__input {
-    width: 100%;
-    padding: 12px 0;
-    border: none;
-    border-bottom: 2px solid #6200EE;
-    background-color: transparent;
-    font-size: 16px;
-    text-align: center; /* Text zentrieren */
-  }
-  
-  .mdc-text-field__label {
-    white-space: nowrap; /* Verhindert Zeilenumbruch */
-    transform: translateX(-50%) translateY(0); /* Präzise Zentrierung */
-    left: 50%;
-    top: -20px;
-    color: #6200EE;
-    font-size: 14px;
-    background: white;
-    padding: 0 10px; /* Mehr Platz für den Text */
-  }
-  
-  /* Material Button */
-  .mdc-button {
-    background-color: #6200EE;
-    color: white;
-    border: none;
-    padding: 10px 20px;
-    border-radius: 4px;
-    font-size: 16px;
-    cursor: pointer;
-    transition: background 0.3s;
-  }
-  
-  .mdc-button:hover {
-    background-color: #3700B3;
-  }
-  /* Progress Bar Styling */
-  .progress-container {
-    width: 90%;
-    max-width: 400px;
-    height: 24px;
-    background: #f0f0f0;
-    border-radius: 12px;
-    margin: 20px auto;
-    overflow: hidden;
-    display: none;
-    box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);
-  }
-  
-  .progress-bar {
-    height: 100%;
-    background: linear-gradient(to right, #4CAF50, #8BC34A);
-    width: 100%;
-    transition: width 0.5s linear;
-    border-radius: 12px;
-  }
-
-  /* Aktiver Button Stil */
-  .button.active {
-    position: relative;
-    animation: pulse 1.5s infinite;
-    border: 2px solid #4CAF50;
-  }
-  .button.active::after {
-    content: "✓";
-    position: absolute;
-    right: 15px;
-    top: 50%;
-    transform: translateY(-50%);
-    font-size: 24px;
-  }
-
-  @keyframes pulse {
-    0% { transform: scale(1); }
-    50% { transform: scale(1.03); }
-    100% { transform: scale(1); }
-  }
-  .header-right {
-    display: flex;
-    align-items: center;
-    margin-left: auto;
-  }
-  
-  .battery-container {
-    display: flex;
-    align-items: center;
-    margin-right: 15px;
-    font-size: 14px;
-  }
-  
-  .battery-icon {
-    width: 24px;
-    height: 12px;
-    border: 1px solid #333;
-    border-radius: 2px;
-    position: relative;
-    margin-right: 5px;
-  }
-  
-  .battery-icon::before {
-    content: "";
-    position: absolute;
-    right: -3px;
-    top: 3px;
-    width: 2px;
-    height: 6px;
-    background: #333;
-    border-radius: 0 1px 1px 0;
-  }
-  
-  .battery-level {
-    position: absolute;
-    top: 1px;
-    left: 1px;
-    bottom: 1px;
-    background: #4CAF50;
-    border-radius: 1px;
-  }
-  
-  .battery-percent {
-    color: #333;
-  }
-  
-  /* Anpassung für niedrigen Akku */
-  .battery-low .battery-level {
-    background: #F44336;
-  }
-  /* Material Chip Styles */
-  .mdc-chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 0 12px;
-    border-radius: 16px;
-    height: 32px;
-    font-size: 14px;
-    font-weight: 500;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-  
-  .mdc-chip__icon {
-    margin-right: 8px;
-    margin-left: -4px;
-    font-size: 18px;
-  }
-  
-  .mdc-chip__text {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 120px;
-  }
-  #wifiModal {
-    z-index: 1001; /* Muss höher sein als der z-index der Einstellungen (1000) */
-  }
-
-  /* Responsive Anpassungen */
-  @media (max-width: 480px) {
-    .mdc-chip {
-      height: 40px;
-      padding: 0 16px;
-    }
-    .mdc-chip__text {
-      max-width: 80px;
-    }
-  .ripple {
-    position: absolute;
-    background: rgba(255, 255, 255, 0.4);
-    border-radius: 50%;
-    transform: scale(0);
-    animation: ripple 0.6s linear;
-  }
-  @keyframes ripple {
-    to { transform: scale(4); opacity: 0; }
-  }
-  </style>
 </head>
 <body>
 <header>
@@ -1159,7 +861,16 @@ void handleScanWifi() {
   server.send(200, "application/json", json);
   WiFi.scanDelete();
 }
-
+// Handler für die CSS-Datei
+void handleCSS() {
+  File cssFile = SPIFFS.open("/new.css", "r");
+  if(cssFile) {
+    server.streamFile(cssFile, "text/css");
+    cssFile.close();
+  } else {
+    server.send(404, "text/plain", "CSS not found");
+  }
+}
 void handleManifest() {
   String manifest = String(R"({
     "name": "Lichttester",
@@ -1298,6 +1009,11 @@ void setup() {
   //setup Battery pin
   analogReadResolution(12);       // 12-Bit-ADC (0-4095)
 
+  // SPIFFS nur initialisieren, aber keine Datei vorab erstellen
+  if(!SPIFFS.begin(true)) {
+    Serial.println("SPIFFS Mount Failed");
+  }
+
   WiFi.setAutoReconnect(true);
   WiFi.persistent(true);
   
@@ -1318,12 +1034,12 @@ void setup() {
   server.on("/sw.js", handleServiceWorker);
   server.on("/saveall", HTTP_POST, handleSettings);
   server.on("/scanwifi", handleScanWifi);
-
+  server.on("/style.css", handleCSS);  // Neuer Handler für CSS
   server.begin();
 }
 
 void loop() {
   server.handleClient();
-  dnsServer.processNextRequest(); // DNS-Anfragen bearbeiten
+  //dnsServer.processNextRequest(); // DNS-Anfragen bearbeiten
   ArduinoOTA.handle();
 }
