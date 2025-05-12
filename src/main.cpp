@@ -1,11 +1,9 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WebServer.h>
+#include <ESPAsyncWebServer.h>
+#include <AsyncTCP.h>
 #include <EEPROM.h>
 #include "logo.h"
-#include <ArduinoOTA.h>
-#include <ESPmDNS.h>
-#include <DNSServer.h>
 #include "SPIFFS.h"
 // EEPROM-Konfiguration
 #define EEPROM_SIZE 512
@@ -15,7 +13,7 @@
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 // Versionierung
-const char* FW_VERSION = "2025.5.00806";
+const char* FW_VERSION = "2025.5.00902";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // Netzwerk-Konfiguration
@@ -31,7 +29,7 @@ const float VOLTAGE_MAX = 2.10;    // 100% - Akku voll
 float batteryPercent = 0;
 float batteryVoltage = 0;
 
-WebServer server(80);
+AsyncWebServer server(80);
 bool isAPMode = false;
 
 // Pin-Konfiguration
@@ -56,7 +54,7 @@ OutputPin outputPins[] = {
 
 const size_t pinCount = sizeof(outputPins) / sizeof(OutputPin);
 unsigned int testDuration = 3;
-DNSServer dnsServer;
+//DNSServer dnsServer;
 
 // Hilfsfunktionen
 
@@ -156,7 +154,7 @@ void setupAccessPoint() {
   isAPMode = true;
   
   // DNS-Server für bessere Erreichbarkeit
-  dnsServer.start(53, "*", WiFi.softAPIP());
+  //dnsServer.start(53, "*", WiFi.softAPIP());
 }
 
 void connectToWiFi() {
@@ -753,85 +751,107 @@ html.replace("%LOGO_SRC%", logo_src);
 
 // --- Webserver Handler ---
 
-void handleToggle() {
-  if (!server.hasArg("pin")) return server.send(400, "text/plain", "Missing pin parameter");
-  int id = server.arg("pin").toInt();
-  if (id < 0 || id >= pinCount) return server.send(400, "text/plain", "Invalid pin ID");
+void handleToggle(AsyncWebServerRequest *request) {
+  // Parameter prüfen
+  if(!request->hasParam("pin")) {
+    request->send(400, "text/plain", "Missing pin parameter");
+    return;
+  }
+  
+  int id = request->getParam("pin")->value().toInt();
+  if(id < 0 || id >= pinCount) {
+    request->send(400, "text/plain", "Invalid pin ID");
+    return;
+  }
 
   // Berechne aktuelle Gesamtleistung
   float totalPower = 0;
-  for (size_t i = 0; i < pinCount; i++) {
-    if (digitalRead(outputPins[i].pin) == outputPins[i].activeState) {
+  for(size_t i = 0; i < pinCount; i++) {
+    if(digitalRead(outputPins[i].pin) == outputPins[i].activeState) {
       totalPower += outputPins[i].wattage;
     }
   }
 
   // Wenn das Licht noch nicht eingeschaltet ist, füge seine Leistung hinzu
-  if (digitalRead(outputPins[id].pin) != outputPins[id].activeState) {
+  if(digitalRead(outputPins[id].pin) != outputPins[id].activeState) {
     totalPower += outputPins[id].wattage;
   }
 
   // Überprüfe die Leistungsgrenze
-  if (totalPower > 60.0) {
-    server.send(200, "application/json", "{\"status\":\"error\",\"message\":\"Leistungsgrenze überschritten\",\"currentPower\":" + String(totalPower) + "}");
+  if(totalPower > 60.0) {
+    String jsonResponse = "{\"status\":\"error\",\"message\":\"Leistungsgrenze überschritten\",\"currentPower\":" + String(totalPower) + "}";
+    request->send(200, "application/json", jsonResponse);
     return;
   }
-
   // Wenn alles in Ordnung ist, schalte das Licht um
   uint8_t state = digitalRead(outputPins[id].pin);
   uint8_t newState = (state == outputPins[id].activeState) ? !outputPins[id].activeState : outputPins[id].activeState;
   digitalWrite(outputPins[id].pin, newState);
-
-  server.send(200, "application/json", "{\"status\":\"success\",\"state\":" + String(digitalRead(outputPins[id].pin) == outputPins[id].activeState ? 1 : 0) + "}");
+  
+  // Erfolgsmeldung senden
+  request->send(200, "application/json", "{\"status\":\"success\",\"state\":" + String(digitalRead(outputPins[id].pin) == outputPins[id].activeState ? 1 : 0) + "}");
 }
 
 
-void handleBattery() {
+
+void handleBattery(AsyncWebServerRequest *request) {
   getBatteryStatus();
+
   String json = "{";
   json += "\"percent\":" + String(batteryPercent) + ",";
   json += "\"voltage\":" + String(batteryVoltage, 2) + ",";
   json += "\"mode\":\"" + String(isAPMode ? "ap" : "wifi") + "\"";
   json += "}";
   
-  server.send(200, "application/json", json);
+  request->send(200, "application/json", json);
 }
 
-void handleStatus() {
+void handleStatus(AsyncWebServerRequest *request) {
+  // JSON-Response aufbauen
   String json = "[";
-  for (size_t i = 0; i < pinCount; i++) {
-    if (i > 0) json += ",";
-    json += String(digitalRead(outputPins[i].pin) == outputPins[i].activeState ? 1 : 0);
+  for(size_t i = 0; i < pinCount; i++) {
+    if(i > 0) json += ",";
+    json += String(digitalRead(outputPins[i].pin) == outputPins[i].activeState ? "1" : "0");
   }
   json += "]";
-  server.send(200, "application/json", json);
+  
+  // Response senden
+  request->send(200, "application/json", json);
 }
-void handleSettings() {
-  if (server.hasArg("duration") && server.hasArg("ssid") && server.hasArg("password")) {
-    // Testdauer speichern
-    testDuration = server.arg("duration").toInt();
-    saveTestDuration(testDuration);  // Im Flash speichern
-    
-    // Prüfen ob WiFi-Daten geändert wurden
-    String newSSID = server.arg("ssid");
-    String newPassword = server.arg("password");
-    bool wifiChanged = (newSSID != saved_ssid) || (newPassword != saved_password);
-    
-    // WiFi-Daten speichern
-    saveWiFiCredentials(newSSID, newPassword);
-    
-    if (wifiChanged) {
-      server.send(200, "application/json", "{\"status\":\"success\",\"restart\":true,\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Änderung...\"}");
-      delay(1000);
-      ESP.restart();
-    } else {
-      server.send(200, "application/json", "{\"status\":\"success\",\"restart\":false,\"message\":\"Einstellungen gespeichert\"}");
-    }
-  } else {
-    server.send(400, "text/plain", "Fehlende Parameter");
+
+void handleSettings(AsyncWebServerRequest *request) {
+    // Check for required parameters
+  if (!request->hasParam("duration", true) || 
+      !request->hasParam("ssid", true) || 
+      !request->hasParam("password", true)) {
+    request->send(400, "text/plain", "Fehlende Parameter");
+    return;
   }
+  // Get parameters (true = look in POST body)
+  int newDuration = request->getParam("duration", true)->value().toInt();
+  String newSSID = request->getParam("ssid", true)->value();
+  String newPassword = request->getParam("password", true)->value();
+
+  // Save test duration
+  testDuration = newDuration;
+  saveTestDuration(testDuration);
+  
+  // Check if WiFi credentials changed
+  bool wifiChanged = (newSSID != saved_ssid) || (newPassword != saved_password);
+  
+  // Save WiFi credentials
+  saveWiFiCredentials(newSSID, newPassword);
+  
+  if (wifiChanged) {
+    request->send(200, "application/json", "{\"status\":\"success\",\"restart\":true,\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Änderung...\"}");
+    delay(1000);
+    ESP.restart();
+  } else {
+    request->send(200, "application/json", "{\"status\":\"success\",\"restart\":false,\"message\":\"Einstellungen gespeichert\"}");
+  }
+
 }
-void handleScanWifi() {
+void handleScanWifi(AsyncWebServerRequest *request) {
   if(isAPMode) {
       WiFi.softAPdisconnect(true);
       // In den STA-Modus wechseln
@@ -858,21 +878,25 @@ void handleScanWifi() {
     WiFi.softAP(ap_ssid, ap_password);
   }
 
-  server.send(200, "application/json", json);
+  request -> send(200, "application/json", json);
   WiFi.scanDelete();
 }
+
 // Handler für die CSS-Datei
-void handleCSS() {
-  File cssFile = SPIFFS.open("/new.css", "r");
-  if(cssFile) {
-    server.streamFile(cssFile, "text/css");
-    cssFile.close();
+void handleCSS(AsyncWebServerRequest *request) {
+  // Check if file exists
+  if(SPIFFS.exists("/style.min.css")) {
+    // Stream the file directly from SPIFFS
+    request->send(SPIFFS, "/style.min.css", "text/css");
   } else {
-    server.send(404, "text/plain", "CSS not found");
+    request->send(404, "text/plain", "CSS not found");
   }
 }
-void handleManifest() {
-  String manifest = String(R"({
+
+
+void handleManifest(AsyncWebServerRequest *request) {
+  // Using a raw string literal for clean JSON formatting
+  const char* manifest = R"({
     "name": "Lichttester",
     "short_name": "Lichter",
     "start_url": "/",
@@ -883,27 +907,28 @@ void handleManifest() {
     "background_color": "#ECEFF1",
     "icons": [
       {
-        "src": "data:image/png;base64,)") + logo_192_base64 + String(R"(",
+        "src": "/logo-192.png",
         "sizes": "192x192",
         "type": "image/png",
         "purpose": "any"
       },
       {
-        "src": "data:image/png;base64,)") + logo_512_base64 + String(R"(",
+        "src": "/logo-512.png",
         "sizes": "512x512",
         "type": "image/png",
         "purpose": "any"
       }
     ]
-  })");
+  })";
   
+  request->send(200, "application/manifest+json", manifest);
+}
 //  server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
 //  server.sendHeader("Pragma", "no-cache");
 //  server.sendHeader("Expires", "0");
-  server.send(200, "application/json", manifest);
-}
+
 // Service Worker Handler
-void handleServiceWorker() {
+void handleServiceWorker(AsyncWebServerRequest *request) {
   String js = R"(
     const CACHE_NAME = 'lichttester-final-v2';
     const ASSETS = [
@@ -928,69 +953,22 @@ void handleServiceWorker() {
       );
     });
   )";
-  server.send(200, "application/javascript", js);
+  request->send(200, "application/javascript", js);
 }
 
-void handleRoot() {
-    // HTTPS Umleitung (wenn unterstützt)
-  if(server.header("X-Forwarded-Proto") == "http") {
-    server.sendHeader("Location", "https://" + server.header("Host") + server.uri());
-    server.send(301);
+void handleRoot(AsyncWebServerRequest *request) {
+  // HTTPS-Umleitung prüfen
+  if(request->header("X-Forwarded-Proto") == "http") {
+    String redirectUrl = "https://" + request->header("Host") + request->url();
+    AsyncWebServerResponse *response = request->beginResponse(301);
+    response->addHeader("Location", redirectUrl);
+    request->send(response);
     return;
   }
-  server.send(200, "text/html", generatePage());
+  
+  // Normale Antwort
+  request->send(200, "text/html", generatePage());
 }
-
-void setupOTA() {
-  // Hostname setzen
-  ArduinoOTA.setHostname(DEVICE_HOSTNAME);
-  
-  // Passwort setzen (empfohlen!)
-  ArduinoOTA.setPassword("admin"); // Setzen Sie ein sicheres Passwort
-  
-  // Callbacks für OTA-Events
-  ArduinoOTA.onStart([]() {
-    String type;
-    if (ArduinoOTA.getCommand() == U_FLASH) {
-      type = "sketch";
-    } else { // U_SPIFFS
-      type = "filesystem";
-    }
-    
-    // NOTE: wenn Sie SPIFFS aktualisieren, sollte es gemountet sein mit SPIFFS.end()
-    Serial.println("OTA Update Start: " + type);
-    
-    // Alle Lichter ausschalten während des Updates
-    for(size_t i = 0; i < pinCount; i++) {
-      digitalWrite(outputPins[i].pin, outputPins[i].activeState == HIGH ? LOW : HIGH);
-    }
-  });
-  
-  ArduinoOTA.onEnd([]() {
-    Serial.println("\nOTA Update Complete!");
-  });
-  
-  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-    Serial.printf("Progress: %u%%\r", (progress / (total / 100)));
-  });
-  
-  ArduinoOTA.onError([](ota_error_t error) {
-    Serial.printf("Error[%u]: ", error);
-    if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
-    else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
-    else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
-    else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
-    else if (error == OTA_END_ERROR) Serial.println("End Failed");
-    
-    // Bei Fehler ESP neustarten nach 5 Sekunden
-    delay(5000);
-    ESP.restart();
-  });
-  
-  ArduinoOTA.begin();
-  Serial.println("OTA ready");
-}
-// --- Setup und Loop ---
 
 void setup() {
   Serial.begin(115200);
@@ -1018,28 +996,19 @@ void setup() {
   WiFi.persistent(true);
   
   connectToWiFi();
-  setupOTA();
-
   setupPins();
 
-  if (MDNS.begin(DEVICE_HOSTNAME)) {
-    Serial.println("MDNS responder started");
-  }
-
-  server.on("/", handleRoot);
-  server.on("/toggle", handleToggle);
-  server.on("/status", handleStatus);
-  server.on("/battery", handleBattery);
-  server.on("/manifest.json", handleManifest);
-  server.on("/sw.js", handleServiceWorker);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/toggle", HTTP_GET, handleToggle);
+  server.on("/status",HTTP_GET, handleStatus);
+  server.on("/battery",HTTP_GET, handleBattery);
+  server.on("/manifest.json",HTTP_GET, handleManifest);
+  server.on("/sw.js",HTTP_GET,  handleServiceWorker);
   server.on("/saveall", HTTP_POST, handleSettings);
-  server.on("/scanwifi", handleScanWifi);
-  server.on("/style.css", handleCSS);  // Neuer Handler für CSS
+  server.on("/scanwifi",HTTP_GET, handleScanWifi);
+  server.on("/style.css",HTTP_GET, handleCSS);  // Neuer Handler für CSS
   server.begin();
 }
 
 void loop() {
-  server.handleClient();
-  //dnsServer.processNextRequest(); // DNS-Anfragen bearbeiten
-  ArduinoOTA.handle();
 }
