@@ -5,6 +5,7 @@
 #include <EEPROM.h>
 #include "logo.h"
 #include "SPIFFS.h"
+#include <ESPmDNS.h>
 // EEPROM-Konfiguration
 #define EEPROM_SIZE 512
 #define SSID_ADDR 0
@@ -13,7 +14,7 @@
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 // Versionierung
-const char* FW_VERSION = "2025.5.00911";
+const char* FW_VERSION = "2025.5.00930";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // Netzwerk-Konfiguration
@@ -147,8 +148,11 @@ void setupAccessPoint() {
     delay(1000);
     ESP.restart(); // Hartes Reset als Fallback
   }
-  
+  WiFi.softAPsetHostname(DEVICE_HOSTNAME);  
+
   Serial.println("AP-Modus aktiv");
+  Serial.print("AP Hostname: ");
+  Serial.println(WiFi.softAPgetHostname());
   Serial.print("AP IP: ");
   Serial.println(WiFi.softAPIP());
   isAPMode = true;
@@ -220,6 +224,7 @@ String generatePage() {
   <meta name="theme-color" content="#6200EE">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/style.css">
+  <script src="/script.js"></script>
   <link rel="icon" href="/logo-192.png" type="image/png">
   <title>TrailLight Pro</title>
   <link href="https://fonts.googleapis.com/css2?family=Roboto&display=swap" rel="stylesheet">
@@ -365,7 +370,6 @@ html += R"rawliteral(
   html += String(uptime/3600) + "h " + String((uptime%3600)/60) + "min";
   html += R"rawliteral( | © MeisterTR
 </footer>
-
 <script>
 
 document.querySelector('.mdc-text-field__input').addEventListener('focus', function() {
@@ -888,7 +892,6 @@ void handleCSS(AsyncWebServerRequest *request) {
     request->send(404, "text/plain", "CSS not found");
   }
 }
-
 void handleLogo192(AsyncWebServerRequest *request) {
   if(SPIFFS.exists("/logo-192.png")) {
     AsyncWebServerResponse *response = request->beginResponse(SPIFFS, "/logo-192.png", "image/png");
@@ -1015,6 +1018,17 @@ void setup() {
   connectToWiFi();
   setupPins();
 
+  // mDNS initialisieren
+  if (!MDNS.begin(DEVICE_HOSTNAME)) {
+    Serial.println("Error setting up MDNS responder!");
+  } else {
+    Serial.println("mDNS responder started");
+    Serial.print("You can now access the device at http://");
+    Serial.print(DEVICE_HOSTNAME);
+    Serial.println(".local");
+  }
+
+
   server.on("/", HTTP_GET, handleRoot);
   server.on("/toggle", HTTP_GET, handleToggle);
   server.on("/status",HTTP_GET, handleStatus);
@@ -1023,7 +1037,8 @@ void setup() {
   server.on("/sw.js",HTTP_GET,  handleServiceWorker);
   server.on("/saveall", HTTP_POST, handleSettings);
   server.on("/scanwifi",HTTP_GET, handleScanWifi);
-  server.on("/style.css",HTTP_GET, handleCSS);  // Neuer Handler für CSS
+  server.on("/style.css",HTTP_GET, handleCSS);
+
     // Neue Handler für die Bilder
   server.on("/logo-192.png", HTTP_GET, handleLogo192);
   server.on("/logo-512.png", HTTP_GET, handleLogo512);
