@@ -13,7 +13,7 @@
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 // Versionierung
-const char* FW_VERSION = "2025.5.00902";
+const char* FW_VERSION = "2025.5.00911";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // Netzwerk-Konfiguration
@@ -220,16 +220,13 @@ String generatePage() {
   <meta name="theme-color" content="#6200EE">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/style.css">
-  <link rel="icon" href="data:image/png;base64,)rawliteral";
-
-  html += logo_192_base64; // Verwende das 192x192 Icon als Favicon
-  html += R"rawliteral(" type="image/png">
+  <link rel="icon" href="/logo-192.png" type="image/png">
   <title>TrailLight Pro</title>
   <link href="https://fonts.googleapis.com/css2?family=Roboto&display=swap" rel="stylesheet">
 </head>
 <body>
 <header>
-  <img src="%LOGO_SRC%" alt="Logo">
+  <img src="/logo-192.png" alt="Logo">
   <h1>TrailLight Pro</h1>
   <div class="header-right">
     <div class="battery-container" id="batteryContainer">
@@ -745,7 +742,6 @@ loadStatus();
 </html>
 )rawliteral";
 
-html.replace("%LOGO_SRC%", logo_src);
   return html;
 }
 
@@ -893,10 +889,31 @@ void handleCSS(AsyncWebServerRequest *request) {
   }
 }
 
+void handleLogo192(AsyncWebServerRequest *request) {
+  if(SPIFFS.exists("/logo-192.png")) {
+    AsyncWebServerResponse *response = request->beginResponse(SPIFFS, "/logo-192.png", "image/png");
+    // Cache für 30 Tage (2592000 Sekunden)
+    response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
+    response->addHeader("Expires", "2592000");
+    
+    request->send(response);
+
+  } else {
+    request->send(404, "text/plain", "192px logo not found");
+  }
+}
+
+void handleLogo512(AsyncWebServerRequest *request) {
+  if(SPIFFS.exists("/logo-512.png")) {
+    request->send(SPIFFS, "/logo-512.png", "image/png");
+  } else {
+    request->send(404, "text/plain", "512px logo not found");
+  }
+}
 
 void handleManifest(AsyncWebServerRequest *request) {
-  // Using a raw string literal for clean JSON formatting
-  const char* manifest = R"({
+  // Dynamisches Manifest mit echten Dateipfaden
+  String manifest = R"({
     "name": "Lichttester",
     "short_name": "Lichter",
     "start_url": "/",
@@ -907,13 +924,13 @@ void handleManifest(AsyncWebServerRequest *request) {
     "background_color": "#ECEFF1",
     "icons": [
       {
-        "src": "/logo-192.png",
+        "src": "logo-192.png",
         "sizes": "192x192",
         "type": "image/png",
         "purpose": "any"
       },
       {
-        "src": "/logo-512.png",
+        "src": "logo-512.png",
         "sizes": "512x512",
         "type": "image/png",
         "purpose": "any"
@@ -1007,6 +1024,9 @@ void setup() {
   server.on("/saveall", HTTP_POST, handleSettings);
   server.on("/scanwifi",HTTP_GET, handleScanWifi);
   server.on("/style.css",HTTP_GET, handleCSS);  // Neuer Handler für CSS
+    // Neue Handler für die Bilder
+  server.on("/logo-192.png", HTTP_GET, handleLogo192);
+  server.on("/logo-512.png", HTTP_GET, handleLogo512);
   server.begin();
 }
 
