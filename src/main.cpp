@@ -33,7 +33,6 @@ float batteryVoltage = 0;
 AsyncWebServer server(80);
 bool isAPMode = false;
 
-// Pin-Konfiguration
 struct OutputPin {
   uint8_t pin;
   const char* name;
@@ -52,6 +51,24 @@ OutputPin outputPins[] = {
   {14, "Rückfahrscheinwerfer", HIGH, 16.0}
   
 };
+
+// RGB LED Pins (gemeinsame Kathode)
+#define RGB_RED_PIN 4
+#define RGB_GREEN_PIN 0
+#define RGB_BLUE_PIN 2
+
+// Statusdefinitionen
+enum SystemStatus {
+  STATUS_BOOTING,      // Blau während des Starts
+  STATUS_WIFI_CONNECTED, // Grün im Betrieb
+  STATUS_AP_MODE,      // Hellblau im AP-Modus
+  STATUS_LOW_BATTERY,  // Orange bei niedrigem Akku
+  STATUS_ERROR,        // Rot bei Fehler
+  STATUS_TEST_MODE     // Lila im Testmodus
+};
+
+SystemStatus currentStatus = STATUS_BOOTING;
+bool inTestMode = false;
 
 const size_t pinCount = sizeof(outputPins) / sizeof(OutputPin);
 unsigned int testDuration = 3;
@@ -131,25 +148,99 @@ void loadWiFiCredentials() {
   loaded = true;
 }
 
+void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
+  // Invertiert, da gemeinsame Kathode
+  analogWrite(RGB_RED_PIN, r);
+  analogWrite(RGB_GREEN_PIN, g);
+  analogWrite(RGB_BLUE_PIN, b);
+}
+
+void updateStatusLed() {
+  Serial.print("Farbe: ");
+  Serial.println(currentStatus);
+  if (inTestMode) {
+    setRgbColor(255, 0, 255); // Lila für Testmodus
+    return;
+  }
+
+  switch(currentStatus) {
+    case STATUS_BOOTING:
+      setRgbColor(0, 0, 100); // Blau
+      break;
+    case STATUS_WIFI_CONNECTED:
+      setRgbColor(0, 100, 0); // Grün
+      break;
+    case STATUS_AP_MODE:
+      setRgbColor(0, 100, 100); // Cyan
+      break;
+    case STATUS_LOW_BATTERY:
+      setRgbColor(100, 10, 0); // Orange
+      break;
+    case STATUS_ERROR:
+      setRgbColor(100, 0, 0); // Rot
+      break;
+    case STATUS_TEST_MODE:
+      setRgbColor(100, 0, 100); // Lila
+      break;
+    default:
+      setRgbColor(100, 100, 100); // Weiß (unbekannter Status)
+  }
+}
+void heartbeat() {
+  static unsigned long lastBlink = 0;
+  static bool ledState = false;
+  
+  // Nur blinken, wenn alles normal ist
+  if(currentStatus == STATUS_WIFI_CONNECTED || currentStatus == STATUS_AP_MODE) {
+    if(millis() - lastBlink > 1000) {
+      ledState = !ledState;
+      if(ledState) {
+        // Leicht dimmen für Heartbeat-Effekt
+        if(currentStatus == STATUS_WIFI_CONNECTED) {
+          setRgbColor(0, 50, 0); // Dunkleres Grün
+        } else {
+          setRgbColor(0, 50, 50); // Dunkleres Cyan
+        }
+      } else {
+        updateStatusLed(); // Zurück zur normalen Farbe
+      }
+      lastBlink = millis();
+    }
+  }
+}
 String getBatteryStatus() {
   int rawValue = analogRead(BATTERY_PIN);
   batteryVoltage = (rawValue * 3.3) / 4095.0;
   batteryPercent = 100.0 * (batteryVoltage - VOLTAGE_MIN) / (VOLTAGE_MAX - VOLTAGE_MIN);
   batteryPercent = constrain(batteryPercent, 0, 100);
+  Serial.print("akku: ");
+  Serial.println(batteryPercent);
+    // Akkustatus aktualisieren
+  if(batteryPercent < 20 && currentStatus != STATUS_LOW_BATTERY) {
+    currentStatus = STATUS_LOW_BATTERY;
+    updateStatusLed();
+  } else if(batteryPercent >= 20 && currentStatus == STATUS_LOW_BATTERY) {
+    currentStatus = isAPMode ? STATUS_AP_MODE : STATUS_WIFI_CONNECTED;
+    updateStatusLed();
+  }
   
   return String(batteryPercent, 1) + "% (" + String(batteryVoltage, 2) + "V)";
 }
+
 void setupAccessPoint() {
   WiFi.softAPdisconnect(true); // Zuerst bestehende Verbindung trennen
   delay(100);
   
   if(!WiFi.softAP(ap_ssid, ap_password)) {
     Serial.println("AP-Erstellung fehlgeschlagen! Neuer Versuch...");
+    currentStatus = STATUS_ERROR;
+    updateStatusLed();
     delay(1000);
     ESP.restart(); // Hartes Reset als Fallback
   }
   WiFi.softAPsetHostname(DEVICE_HOSTNAME);  
-
+  currentStatus = STATUS_AP_MODE;
+  updateStatusLed();
   Serial.println("AP-Modus aktiv");
   Serial.print("AP Hostname: ");
   Serial.println(WiFi.softAPgetHostname());
@@ -181,9 +272,10 @@ void connectToWiFi() {
     for(int i = 0; i < 20; i++) {
       if(WiFi.status() == WL_CONNECTED) {
         isAPMode = false;
+        currentStatus = STATUS_WIFI_CONNECTED;
+        updateStatusLed();
+
         Serial.println("\nWiFi verbunden! AP als Fallback aktiv");
-        // AP trotzdem im Hintergrund halten
-        //WiFi.softAP(ap_ssid, ap_password); 
         return;
       }
       delay(500);
@@ -763,7 +855,15 @@ void handleToggle(AsyncWebServerRequest *request) {
     request->send(400, "text/plain", "Invalid pin ID");
     return;
   }
-
+  // Wenn Testmodus aktiv, Status-LED aktualisieren
+  if(request->hasParam("testmode")) {
+    inTestMode = true;
+    updateStatusLed();
+    // Nach 5 Sekunden wieder normalen Status anzeigen
+    delay(5000);
+    inTestMode = false;
+    updateStatusLed();
+  }
   // Berechne aktuelle Gesamtleistung
   float totalPower = 0;
   for(size_t i = 0; i < pinCount; i++) {
@@ -994,6 +1094,12 @@ void setup() {
   Serial.begin(115200);
   EEPROM.begin(EEPROM_SIZE);
 
+  // RGB LED Pins initialisieren
+  pinMode(RGB_RED_PIN, OUTPUT);
+  pinMode(RGB_GREEN_PIN, OUTPUT);
+  pinMode(RGB_BLUE_PIN, OUTPUT);
+  setRgbColor(0, 0, 255); // Blau während des Starts
+
   // Versionhinweis ausgeben
   Serial.println(F("\n\n==================================="));
   Serial.print(F("TrailLight Pro Firmware v"));
@@ -1046,4 +1152,12 @@ void setup() {
 }
 
 void loop() {
+  heartbeat();
+    // Alle 30 Sekunden den Akkustatus prüfen
+  static unsigned long lastBatteryCheck = 0;
+  if(millis() - lastBatteryCheck > 30000) {
+    getBatteryStatus();
+    lastBatteryCheck = millis();
+  }
+  
 }
