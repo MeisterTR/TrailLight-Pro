@@ -11,10 +11,12 @@
 #define SSID_ADDR 0
 #define PASS_ADDR 32
 #define TEST_DURATION_ADDR 96  // Nach SSID (32) und Passwort (64)
+#define MAGIC_ADDR 101       // NEU: Kennzeichen, dass EEPROM initialisiert ist
+#define MAGIC_VALUE 0x42
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 // Versionierung
-const char* FW_VERSION = "2025.5.00940";
+const char* FW_VERSION = "2025.10.00950";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // Netzwerk-Konfiguration
@@ -123,27 +125,24 @@ void saveWiFiCredentials(const String &ssid, const String &password) {
 
 void loadWiFiCredentials() {
   static bool loaded = false;
-  if(loaded) return;
+  if (loaded) return;
 
   EEPROM.begin(EEPROM_SIZE);
-  // SSID lesen
+
   saved_ssid = "";
   for (int i = 0; i < 32; ++i) {
-    char c = EEPROM.read(SSID_ADDR + i);
-    if (c != 0) {
-      saved_ssid += c;
-    }
+    uint8_t b = EEPROM.read(SSID_ADDR + i);
+    if (b == 0x00 || b == 0xFF) break;               // Ende / ungeflasht
+    if (b >= 32 && b <= 126) saved_ssid += char(b);  // nur druckbare ASCII
   }
-  
-  // Passwort lesen
+
   saved_password = "";
   for (int i = 0; i < 64; ++i) {
-    char c = EEPROM.read(PASS_ADDR + i);
-    if (c != 0) {
-      saved_password += c;
-    }
+    uint8_t b = EEPROM.read(PASS_ADDR + i);
+    if (b == 0x00 || b == 0xFF) break;
+    if (b >= 32 && b <= 126) saved_password += char(b);
   }
-  
+
   EEPROM.end();
   loaded = true;
 }
@@ -732,6 +731,16 @@ void handleRoot(AsyncWebServerRequest *request) {
 void setup() {
   Serial.begin(115200);
   EEPROM.begin(EEPROM_SIZE);
+
+  uint8_t magic = EEPROM.read(MAGIC_ADDR);
+  if (magic != MAGIC_VALUE) {
+    // Erststart: Felder leeren
+    for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, 0);
+    for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, 0);
+    EEPROM.write(TEST_DURATION_ADDR, 3);   // Default
+    EEPROM.write(MAGIC_ADDR, MAGIC_VALUE);
+    EEPROM.commit();
+  }
 
   // RGB LED Pins initialisieren
   pinMode(RGB_RED_PIN, OUTPUT);
