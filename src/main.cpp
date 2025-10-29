@@ -6,35 +6,39 @@
 #include "logo.h"
 #include "SPIFFS.h"
 #include <ESPmDNS.h>
-// EEPROM-Konfiguration
+
+// ======================= EEPROM-Konfiguration =======================
 #define EEPROM_SIZE 512
 #define SSID_ADDR 0
 #define PASS_ADDR 32
-#define TEST_DURATION_ADDR 96  // Nach SSID (32) und Passwort (64)
-#define MAGIC_ADDR 101       // NEU: Kennzeichen, dass EEPROM initialisiert ist
+#define TEST_DURATION_ADDR 96
+#define MAGIC_ADDR 101
 #define MAGIC_VALUE 0x42
 
 #define DEVICE_HOSTNAME "TrailLightPro"
-// Versionierung
-const char* FW_VERSION = "2025.10.00950";
+
+// ======================= Versionierung =======================
+const char* FW_VERSION = "2025.10.00960";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
-// Netzwerk-Konfiguration
+// ======================= Netzwerk-Konfiguration =======================
 String saved_ssid = "";
 String saved_password = "";
 const char* ap_ssid = "TrailLightPro";
 const char* ap_password = "12345678";
 
-// Batterie-Konfiguration
+// ======================= Batterie-Konfiguration =======================
 const int BATTERY_PIN = 34;       // ADC-Pin (GPIO34)
-const float VOLTAGE_MIN = 1.15;    // 0% - Akku leer
-const float VOLTAGE_MAX = 2.10;    // 100% - Akku voll
+const float VOLTAGE_MIN = 1.15;   // 0% - Akku leer
+const float VOLTAGE_MAX = 2.10;   // 100% - Akku voll
 float batteryPercent = 0;
 float batteryVoltage = 0;
 
+// ======================= Webserver =======================
 AsyncWebServer server(80);
 bool isAPMode = false;
 
+// ======================= Ausgänge =======================
 struct OutputPin {
   uint8_t pin;
   const char* name;
@@ -51,34 +55,120 @@ OutputPin outputPins[] = {
   {12, "Bremslicht", HIGH, 42.0},
   {27, "Nebelschlussleuchte", HIGH, 21.0},
   {14, "Rückfahrscheinwerfer", HIGH, 16.0}
-  
 };
-
-// RGB LED Pins (gemeinsame Kathode)
-#define RGB_RED_PIN 4
-#define RGB_GREEN_PIN 0
-#define RGB_BLUE_PIN 2
-
-// Statusdefinitionen
-enum SystemStatus {
-  STATUS_BOOTING,      // Blau während des Starts
-  STATUS_WIFI_CONNECTED, // Grün im Betrieb
-  STATUS_AP_MODE,      // Hellblau im AP-Modus
-  STATUS_LOW_BATTERY,  // Orange bei niedrigem Akku
-  STATUS_ERROR,        // Rot bei Fehler
-  STATUS_TEST_MODE     // Lila im Testmodus
-};
-
-SystemStatus currentStatus = STATUS_BOOTING;
-bool inTestMode = false;
 
 const size_t pinCount = sizeof(outputPins) / sizeof(OutputPin);
 unsigned int testDuration = 3;
-//DNSServer dnsServer;
 
-// Hilfsfunktionen
+// ======================= Statusdefinitionen =======================
+enum SystemStatus {
+  STATUS_BOOTING,
+  STATUS_WIFI_CONNECTED,
+  STATUS_AP_MODE,
+  STATUS_LOW_BATTERY,   // (nicht mehr direkt genutzt für LED-Umschaltung)
+  STATUS_ERROR
+};
 
-// EEPROM-Funktionen
+SystemStatus currentStatus = STATUS_BOOTING;
+
+// ======================= LED: Einfarbige Status-LED auf Pin 2 =======================
+#define STATUS_LED_PIN      2
+#define LED_PWM_PERCENT     20        // 0..100
+#define LED_ON_DUTY         ((255 * LED_PWM_PERCENT) / 100)
+
+// Struktur für ein Blinkmuster (AN/AUS im Wechsel, Start ist AN)
+struct BlinkPattern {
+  const uint16_t* seq;   // Zeiten in ms
+  uint8_t length;        // Anzahl Elemente
+};
+
+// Zeitkonstanten
+#define KURZ 100
+#define MITTEL 250
+#define LANG 600
+
+// Musterdefinitionen
+const uint16_t patternBoot[]        = {LANG, 400};                  // langsam blinken
+const uint16_t patternConnecting[]  = {MITTEL, MITTEL};             // mittelschnell
+const uint16_t patternWifiOK[]      = {KURZ, 1900};                 // kurzer Ping alle ~2s
+const uint16_t patternAPMode[]      = {KURZ, 200, KURZ, 1600};      // Doppelpuls
+const uint16_t patternLowBattery[]  = {LANG, 200, KURZ, 1100};      // lang-kurz
+const uint16_t patternCritBattery[] = {150, 150};                   // schnell
+const uint16_t patternError[]       = {1000, 1000};                 // deutlich langsam
+const uint16_t patternRestart[]     = {KURZ, 150, LANG, 150, KURZ, 500}; // einmalig: kurz-lang-kurz
+
+// Pattern-Objekte
+BlinkPattern PAT_BOOT        = {patternBoot,        2};
+BlinkPattern PAT_CONNECTING  = {patternConnecting,  2};
+BlinkPattern PAT_WIFI_OK     = {patternWifiOK,      2};
+BlinkPattern PAT_AP_MODE     = {patternAPMode,      4};
+BlinkPattern PAT_LOW_BATT    = {patternLowBattery,  4};
+BlinkPattern PAT_CRIT_BATT   = {patternCritBattery, 2};
+BlinkPattern PAT_ERROR       = {patternError,       2};
+BlinkPattern PAT_RESTART     = {patternRestart,     6};
+
+// Laufzeitvariablen LED
+BlinkPattern* currentPattern = &PAT_BOOT;
+uint8_t patternIndex = 0;
+unsigned long lastToggle = 0;
+bool ledState = false;
+
+void setupStatusLed() {
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  analogWrite(STATUS_LED_PIN, 0);   // LED aus
+}
+
+void selectPattern(BlinkPattern* p) {
+  if (currentPattern == p) return;
+  currentPattern = p;
+  patternIndex = 0;
+  ledState = true;
+  analogWrite(STATUS_LED_PIN, LED_ON_DUTY); // Start mit AN
+  lastToggle = millis();
+}
+
+void runLedPattern() {
+  if (!currentPattern) return;
+  unsigned long now = millis();
+  if (now - lastToggle >= currentPattern->seq[patternIndex]) {
+    ledState = !ledState;
+    analogWrite(STATUS_LED_PIN, ledState ? LED_ON_DUTY : 0);
+    lastToggle = now;
+    patternIndex++;
+    if (patternIndex >= currentPattern->length) patternIndex = 0;
+  }
+}
+
+// zentrale Szenenlogik (Prioritäten)
+void updateLedScene() {
+  // Höchste Priorität zuerst
+  if (currentStatus == STATUS_ERROR) {
+    selectPattern(&PAT_ERROR);
+  } else if (batteryPercent < 10) {
+    selectPattern(&PAT_CRIT_BATT);
+  } else if (batteryPercent < 20) {
+    selectPattern(&PAT_LOW_BATT);
+  } else if (WiFi.status() == WL_DISCONNECTED || WiFi.status() == WL_IDLE_STATUS) {
+    selectPattern(&PAT_CONNECTING);
+  } else if (isAPMode) {
+    selectPattern(&PAT_AP_MODE);
+  } else if (currentStatus == STATUS_WIFI_CONNECTED) {
+    selectPattern(&PAT_WIFI_OK);
+  } else {
+    selectPattern(&PAT_BOOT);
+  }
+}
+
+// optionaler, kurzer Blink vor Neustart (blocking, aber < 1 s)
+void blinkRestartPattern() {
+  for (uint8_t i = 0; i < PAT_RESTART.length; i++) {
+    analogWrite(STATUS_LED_PIN, (i % 2 == 0) ? LED_ON_DUTY : 0);
+    delay(PAT_RESTART.seq[i]);
+  }
+  analogWrite(STATUS_LED_PIN, 0);
+}
+
+// ======================= EEPROM-Funktionen =======================
 void saveTestDuration(unsigned int duration) {
   EEPROM.begin(EEPROM_SIZE);
   EEPROM.write(TEST_DURATION_ADDR, duration);
@@ -90,35 +180,14 @@ unsigned int loadTestDuration() {
   EEPROM.begin(EEPROM_SIZE);
   unsigned int duration = EEPROM.read(TEST_DURATION_ADDR);
   EEPROM.end();
-  
-  // Standardwert (3 Sekunden) falls nicht gespeichert
-  if (duration < 1 || duration > 10) {
-    duration = 3;
-  }
+  if (duration < 1 || duration > 10) duration = 3;
   return duration;
 }
 
 void saveWiFiCredentials(const String &ssid, const String &password) {
   EEPROM.begin(EEPROM_SIZE);
-  
-  // SSID speichern
-  for (int i = 0; i < 32; ++i) {
-    if (i < ssid.length()) {
-      EEPROM.write(SSID_ADDR + i, ssid[i]);
-    } else {
-      EEPROM.write(SSID_ADDR + i, 0);
-    }
-  }
-  
-  // Passwort speichern
-  for (int i = 0; i < 64; ++i) {
-    if (i < password.length()) {
-      EEPROM.write(PASS_ADDR + i, password[i]);
-    } else {
-      EEPROM.write(PASS_ADDR + i, 0);
-    }
-  }
-  
+  for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, i < ssid.length() ? ssid[i] : 0);
+  for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, i < password.length() ? password[i] : 0);
   EEPROM.commit();
   EEPROM.end();
 }
@@ -132,8 +201,8 @@ void loadWiFiCredentials() {
   saved_ssid = "";
   for (int i = 0; i < 32; ++i) {
     uint8_t b = EEPROM.read(SSID_ADDR + i);
-    if (b == 0x00 || b == 0xFF) break;               // Ende / ungeflasht
-    if (b >= 32 && b <= 126) saved_ssid += char(b);  // nur druckbare ASCII
+    if (b == 0x00 || b == 0xFF) break;
+    if (b >= 32 && b <= 126) saved_ssid += char(b);
   }
 
   saved_password = "";
@@ -147,66 +216,14 @@ void loadWiFiCredentials() {
   loaded = true;
 }
 
-void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
-  // Invertiert, da gemeinsame Kathode
-  analogWrite(RGB_RED_PIN, r);
-  analogWrite(RGB_GREEN_PIN, g);
-  analogWrite(RGB_BLUE_PIN, b);
+// ======================= Hilfsfunktionen =======================
+void setupPins() {
+  for (size_t i = 0; i < pinCount; i++) {
+    pinMode(outputPins[i].pin, OUTPUT);
+    digitalWrite(outputPins[i].pin, outputPins[i].activeState == HIGH ? LOW : HIGH);
+  }
 }
 
-void updateStatusLed() {
-  Serial.print("Farbe: ");
-  Serial.println(currentStatus);
-  if (inTestMode) {
-    setRgbColor(255, 0, 255); // Lila für Testmodus
-    return;
-  }
-
-  switch(currentStatus) {
-    case STATUS_BOOTING:
-      setRgbColor(0, 0, 100); // Blau
-      break;
-    case STATUS_WIFI_CONNECTED:
-      setRgbColor(0, 100, 0); // Grün
-      break;
-    case STATUS_AP_MODE:
-      setRgbColor(0, 100, 100); // Cyan
-      break;
-    case STATUS_LOW_BATTERY:
-      setRgbColor(100, 10, 0); // Orange
-      break;
-    case STATUS_ERROR:
-      setRgbColor(100, 0, 0); // Rot
-      break;
-    case STATUS_TEST_MODE:
-      setRgbColor(100, 0, 100); // Lila
-      break;
-    default:
-      setRgbColor(100, 100, 100); // Weiß (unbekannter Status)
-  }
-}
-void heartbeat() {
-  static unsigned long lastBlink = 0;
-  static bool ledState = false;
-  
-  // Nur blinken, wenn alles normal ist
-  if(currentStatus == STATUS_WIFI_CONNECTED || currentStatus == STATUS_AP_MODE) {
-    if(millis() - lastBlink > 1000) {
-      ledState = !ledState;
-      if(ledState) {
-        // Leicht dimmen für Heartbeat-Effekt
-        if(currentStatus == STATUS_WIFI_CONNECTED) {
-          setRgbColor(0, 50, 0); // Dunkleres Grün
-        } else {
-          setRgbColor(0, 50, 50); // Dunkleres Cyan
-        }
-      } else {
-        updateStatusLed(); // Zurück zur normalen Farbe
-      }
-      lastBlink = millis();
-    }
-  }
-}
 String getBatteryStatus() {
   int rawValue = analogRead(BATTERY_PIN);
   batteryVoltage = (rawValue * 3.3) / 4095.0;
@@ -214,66 +231,51 @@ String getBatteryStatus() {
   batteryPercent = constrain(batteryPercent, 0, 100);
   Serial.print("akku: ");
   Serial.println(batteryPercent);
-    // Akkustatus aktualisieren
-  if(batteryPercent < 20 && currentStatus != STATUS_LOW_BATTERY) {
-    currentStatus = STATUS_LOW_BATTERY;
-    updateStatusLed();
-  } else if(batteryPercent >= 20 && currentStatus == STATUS_LOW_BATTERY) {
-    currentStatus = isAPMode ? STATUS_AP_MODE : STATUS_WIFI_CONNECTED;
-    updateStatusLed();
-  }
-  
+
+  // Keine direkte LED-Umschaltung hier; das macht updateLedScene()
   return String(batteryPercent, 1) + "% (" + String(batteryVoltage, 2) + "V)";
 }
 
+// ======================= Netzwerk/Modi =======================
 void setupAccessPoint() {
-  WiFi.softAPdisconnect(true); // Zuerst bestehende Verbindung trennen
+  WiFi.softAPdisconnect(true);
   delay(100);
-  
-  if(!WiFi.softAP(ap_ssid, ap_password)) {
+
+  if (!WiFi.softAP(ap_ssid, ap_password)) {
     Serial.println("AP-Erstellung fehlgeschlagen! Neuer Versuch...");
     currentStatus = STATUS_ERROR;
-    updateStatusLed();
+    // bei sofortigem Restart ist LED-Feedback ohnehin kurz
     delay(1000);
-    ESP.restart(); // Hartes Reset als Fallback
+    ESP.restart();
   }
-  WiFi.softAPsetHostname(DEVICE_HOSTNAME);  
+  WiFi.softAPsetHostname(DEVICE_HOSTNAME);
   currentStatus = STATUS_AP_MODE;
-  updateStatusLed();
   Serial.println("AP-Modus aktiv");
   Serial.print("AP Hostname: ");
   Serial.println(WiFi.softAPgetHostname());
   Serial.print("AP IP: ");
   Serial.println(WiFi.softAPIP());
   isAPMode = true;
-  
-  // DNS-Server für bessere Erreichbarkeit
-  //dnsServer.start(53, "*", WiFi.softAPIP());
 }
 
 void connectToWiFi() {
   loadWiFiCredentials();
 
-    // Direkt AP starten wenn keine SSID gespeichert ist
-  if(saved_ssid.length() == 0) {
+  if (saved_ssid.length() == 0) {
     Serial.println("Keine WiFi-Daten gespeichert - Starte AP-Modus");
-    //WiFi.mode(WIFI_AP);
     setupAccessPoint();
     return;
   }
 
-  WiFi.mode(WIFI_AP_STA); // Immer beide Modi ermöglichen
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setHostname(DEVICE_HOSTNAME);
 
-  if(saved_ssid.length() > 0) {
+  if (saved_ssid.length() > 0) {
     WiFi.begin(saved_ssid.c_str(), saved_password.c_str());
-    
-    for(int i = 0; i < 20; i++) {
-      if(WiFi.status() == WL_CONNECTED) {
+    for (int i = 0; i < 20; i++) {
+      if (WiFi.status() == WL_CONNECTED) {
         isAPMode = false;
         currentStatus = STATUS_WIFI_CONNECTED;
-        updateStatusLed();
-
         Serial.println("\nWiFi verbunden! AP als Fallback aktiv");
         return;
       }
@@ -281,31 +283,21 @@ void connectToWiFi() {
       Serial.print(".");
     }
   }
-  
-  // Falls keine Verbindung möglich
+
   Serial.println("\nKeine WiFi-Verbindung - Nur AP-Modus");
-  //WiFi.mode(WIFI_AP);
   setupAccessPoint();
 }
 
-
-void setupPins() {
-  for(size_t i = 0; i < pinCount; i++) {
-    pinMode(outputPins[i].pin, OUTPUT);
-    digitalWrite(outputPins[i].pin, outputPins[i].activeState == HIGH ? LOW : HIGH);
-  }
-}
-
-// HTML Generator
+// ======================= HTML / Web UI =======================
 String generatePage() {
-  unsigned long uptime = millis() / 1000; // Sekunden seit Start
+  unsigned long uptime = millis() / 1000;
 
-    // Erstelle kommagetrennte Lichtnamen-Liste
   String lightNames;
   for (size_t i = 0; i < pinCount; i++) {
     if (i > 0) lightNames += ",";
     lightNames += outputPins[i].name;
   }
+
   String html = R"rawliteral(
 <!DOCTYPE html>
 <html lang="de">
@@ -330,8 +322,8 @@ String generatePage() {
         <div class="battery-level" id="batteryLevel"></div>
       </div>
       <span class="battery-percent" id="batteryPercent">)rawliteral";
-      
-html += String(static_cast<int>(batteryPercent)) + R"rawliteral(%</span>
+
+  html += String(static_cast<int>(batteryPercent)) + R"rawliteral(%</span>
     </div>
     <button class="settings-btn" onclick="openSettings()">⚙️</button>
   </div>
@@ -354,27 +346,16 @@ html += String(static_cast<int>(batteryPercent)) + R"rawliteral(%</span>
     <button class="close-btn" onclick="closeModal()">&times;</button>
   </div>
   <div class="modal-content">
-    <!-- Material Design Status-Chips -->
     <div style="display: flex; justify-content: center; gap: 16px; margin-bottom: 24px; flex-wrap: wrap;">
-      <!-- Netzwerk Status Chip -->
       <div class="mdc-chip" style="background-color: )rawliteral";
-html += (isAPMode ? "#FFF3E0" : "#E8F5E9"); // Hintergrundfarbe basierend auf Modus
-html += R"rawliteral(;">
-        <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
-html += (isAPMode ? "#FB8C00" : "#4CAF50"); // Iconfarbe basierend auf Modus
-html += R"rawliteral(;">
-          <i class="material-icons">)rawliteral";
-html += (isAPMode ? "wifi_tethering" : "wifi");
-html += R"rawliteral(</i>
-        </div>
-        <div class="mdc-chip__text">
-          )rawliteral";
-html += (isAPMode ? "AP-Modus" : "WLAN: " + saved_ssid);
-html += R"rawliteral(
-        </div>
-      </div>
-
-      <!-- Batterie Status Chip -->
+  html += (isAPMode ? "#FFF3E0" : "#E8F5E9");
+  html += R"rawliteral(;"><div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
+  html += (isAPMode ? "#FB8C00" : "#4CAF50");
+  html += R"rawliteral(;"><i class="material-icons">)rawliteral";
+  html += (isAPMode ? "wifi_tethering" : "wifi");
+  html += R"rawliteral(</i></div><div class="mdc-chip__text">)rawliteral";
+  html += (isAPMode ? "AP-Modus" : "WLAN: " + saved_ssid);
+  html += R"rawliteral(</div></div>
       <div class="mdc-chip battery-chip" style="background-color: #E8F5E9;">
         <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: #4CAF50;">
           <i class="material-icons">battery_full</i>
@@ -387,8 +368,7 @@ html += R"rawliteral(
     <div class="input-container">
       <div class="mdc-text-field">
         <label class="mdc-text-field__label">Testdauer (Sekunden)</label>
-        <input type="number" id="testDuration" class="mdc-text-field__input"
-               min="1" max="10" value=")rawliteral";
+        <input type="number" id="testDuration" class="mdc-text-field__input" min="1" max="10" value=")rawliteral";
   html += String(testDuration);
   html += R"rawliteral(" style="text-align: center;">
       </div>
@@ -399,23 +379,19 @@ html += R"rawliteral(
     <div class="input-container">
       <div class="mdc-text-field">
         <label class="mdc-text-field__label">WiFi SSID</label>
-        <input type="text" id="wifiSsid" class="mdc-text-field__input"
-               value=")rawliteral";
+        <input type="text" id="wifiSsid" class="mdc-text-field__input" value=")rawliteral";
   html += saved_ssid;
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
-    
     <div class="input-container">
       <div class="mdc-text-field">
         <label class="mdc-text-field__label">WiFi Passwort</label>
-        <input type="password" id="wifiPassword" class="mdc-text-field__input"
-               value=")rawliteral";
+        <input type="password" id="wifiPassword" class="mdc-text-field__input" value=")rawliteral";
   html += saved_password;
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
-    
     <button class="mdc-button" onclick="saveAllSettings()">
       <span class="mdc-button__label">Einstellungen speichern</span>
     </button>
@@ -445,7 +421,6 @@ html += R"rawliteral(
   </div>
 )rawliteral";
 
-  // Buttons einfügen
   for (size_t i = 0; i < pinCount; i++) {
     html += "<button class=\"button\" id=\"btn" + String(i) + "\" onclick=\"togglePin(" + String(i) + ")\">";
     html += outputPins[i].name;
@@ -468,123 +443,100 @@ html += R"rawliteral(
   return html;
 }
 
-// --- Webserver Handler ---
-
+// ======================= Webserver-Handler =======================
 void handleToggle(AsyncWebServerRequest *request) {
-  // Parameter prüfen
-  if(!request->hasParam("pin")) {
+  if (!request->hasParam("pin")) {
     request->send(400, "text/plain", "Missing pin parameter");
     return;
   }
-  
   int id = request->getParam("pin")->value().toInt();
-  if(id < 0 || id >= pinCount) {
+  if (id < 0 || id >= (int)pinCount) {
     request->send(400, "text/plain", "Invalid pin ID");
     return;
   }
-  // Wenn Testmodus aktiv, Status-LED aktualisieren
-  if(request->hasParam("testmode")) {
-    inTestMode = true;
-    updateStatusLed();
-    // Nach 5 Sekunden wieder normalen Status anzeigen
-    delay(5000);
-    inTestMode = false;
-    updateStatusLed();
-  }
-  // Berechne aktuelle Gesamtleistung
+
+  // Leistungsgrenze prüfen
   float totalPower = 0;
-  for(size_t i = 0; i < pinCount; i++) {
-    if(digitalRead(outputPins[i].pin) == outputPins[i].activeState) {
+  for (size_t i = 0; i < pinCount; i++) {
+    if (digitalRead(outputPins[i].pin) == outputPins[i].activeState) {
       totalPower += outputPins[i].wattage;
     }
   }
-
-  // Wenn das Licht noch nicht eingeschaltet ist, füge seine Leistung hinzu
-  if(digitalRead(outputPins[id].pin) != outputPins[id].activeState) {
+  if (digitalRead(outputPins[id].pin) != outputPins[id].activeState) {
     totalPower += outputPins[id].wattage;
   }
 
-  // Überprüfe die Leistungsgrenze
-  if(totalPower > 60.0) {
+  if (totalPower > 60.0) {
     String jsonResponse = "{\"status\":\"error\",\"message\":\"Leistungsgrenze überschritten\",\"currentPower\":" + String(totalPower) + "}";
     request->send(200, "application/json", jsonResponse);
     return;
   }
-  // Wenn alles in Ordnung ist, schalte das Licht um
+
+  // Schalten
   uint8_t state = digitalRead(outputPins[id].pin);
   uint8_t newState = (state == outputPins[id].activeState) ? !outputPins[id].activeState : outputPins[id].activeState;
   digitalWrite(outputPins[id].pin, newState);
-  
-  // Erfolgsmeldung senden
-  request->send(200, "application/json", "{\"status\":\"success\",\"state\":" + String(digitalRead(outputPins[id].pin) == outputPins[id].activeState ? 1 : 0) + "}");
+
+  request->send(200, "application/json",
+                "{\"status\":\"success\",\"state\":" +
+                String(digitalRead(outputPins[id].pin) == outputPins[id].activeState ? 1 : 0) + "}");
 }
-
-
 
 void handleBattery(AsyncWebServerRequest *request) {
   getBatteryStatus();
-
   String json = "{";
   json += "\"percent\":" + String(batteryPercent) + ",";
   json += "\"voltage\":" + String(batteryVoltage, 2) + ",";
   json += "\"mode\":\"" + String(isAPMode ? "ap" : "wifi") + "\"";
   json += "}";
-  
   request->send(200, "application/json", json);
 }
 
 void handleStatus(AsyncWebServerRequest *request) {
-  // JSON-Response aufbauen
   String json = "[";
-  for(size_t i = 0; i < pinCount; i++) {
-    if(i > 0) json += ",";
+  for (size_t i = 0; i < pinCount; i++) {
+    if (i > 0) json += ",";
     json += String(digitalRead(outputPins[i].pin) == outputPins[i].activeState ? "1" : "0");
   }
   json += "]";
-  
-  // Response senden
   request->send(200, "application/json", json);
 }
 
 void handleSettings(AsyncWebServerRequest *request) {
-    // Check for required parameters
-  if (!request->hasParam("duration", true) || 
-      !request->hasParam("ssid", true) || 
+  if (!request->hasParam("duration", true) ||
+      !request->hasParam("ssid", true) ||
       !request->hasParam("password", true)) {
     request->send(400, "text/plain", "Fehlende Parameter");
     return;
   }
-  // Get parameters (true = look in POST body)
+
   int newDuration = request->getParam("duration", true)->value().toInt();
   String newSSID = request->getParam("ssid", true)->value();
   String newPassword = request->getParam("password", true)->value();
 
-  // Save test duration
   testDuration = newDuration;
   saveTestDuration(testDuration);
-  
-  // Check if WiFi credentials changed
+
   bool wifiChanged = (newSSID != saved_ssid) || (newPassword != saved_password);
-  
-  // Save WiFi credentials
   saveWiFiCredentials(newSSID, newPassword);
-  
+
   if (wifiChanged) {
-    request->send(200, "application/json", "{\"status\":\"success\",\"restart\":true,\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Änderung...\"}");
-    delay(1000);
+    request->send(200, "application/json",
+                  "{\"status\":\"success\",\"restart\":true,\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Änderung...\"}");
+    blinkRestartPattern();  // Optionaler kurzer Hinweis
     ESP.restart();
   } else {
-    request->send(200, "application/json", "{\"status\":\"success\",\"restart\":false,\"message\":\"Einstellungen gespeichert\"}");
+    request->send(200, "application/json",
+                  "{\"status\":\"success\",\"restart\":false,\"message\":\"Einstellungen gespeichert\"}");
   }
-
 }
+
 void handleScanWifi(AsyncWebServerRequest *request) {
-  if(isAPMode) {
-      WiFi.softAPdisconnect(true);
-      // In den STA-Modus wechseln
-      WiFi.mode(WIFI_STA);
-      WiFi.disconnect();
-      delay(100); // Kurze Pause
+  if (isAPMode) {
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    delay(100);
   }
 
   int n = WiFi.scanNetworks();
@@ -599,31 +551,25 @@ void handleScanWifi(AsyncWebServerRequest *request) {
   }
   json += "]";
 
-  if(isAPMode) {
-     // Wieder in AP+STA Modus zurück
+  if (isAPMode) {
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(ap_ssid, ap_password);
   }
 
-  request -> send(200, "application/json", json);
+  request->send(200, "application/json", json);
   WiFi.scanDelete();
 }
 
-// Handler für die CSS-Datei
 void handleCSS(AsyncWebServerRequest *request) {
-  // Check if file exists
-  if(SPIFFS.exists("/style.min.css")) {
-    // Stream the file directly from SPIFFS
+  if (SPIFFS.exists("/style.min.css")) {
     request->send(SPIFFS, "/style.min.css", "text/css");
   } else {
     request->send(404, "text/plain", "CSS not found");
   }
 }
-// Handler für die CSS-Datei
+
 void handleScript(AsyncWebServerRequest *request) {
-  // Check if file exists
-  if(SPIFFS.exists("/script.js")) {
-    // Stream the file directly from SPIFFS
+  if (SPIFFS.exists("/script.js")) {
     request->send(SPIFFS, "/script.js", "application/javascript");
   } else {
     request->send(404, "text/plain", "Script not found");
@@ -631,21 +577,18 @@ void handleScript(AsyncWebServerRequest *request) {
 }
 
 void handleLogo192(AsyncWebServerRequest *request) {
-  if(SPIFFS.exists("/logo-192.png")) {
+  if (SPIFFS.exists("/logo-192.png")) {
     AsyncWebServerResponse *response = request->beginResponse(SPIFFS, "/logo-192.png", "image/png");
-    // Cache für 30 Tage (2592000 Sekunden)
     response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
     response->addHeader("Expires", "2592000");
-    
     request->send(response);
-
   } else {
     request->send(404, "text/plain", "192px logo not found");
   }
 }
 
 void handleLogo512(AsyncWebServerRequest *request) {
-  if(SPIFFS.exists("/logo-512.png")) {
+  if (SPIFFS.exists("/logo-512.png")) {
     request->send(SPIFFS, "/logo-512.png", "image/png");
   } else {
     request->send(404, "text/plain", "512px logo not found");
@@ -653,7 +596,6 @@ void handleLogo512(AsyncWebServerRequest *request) {
 }
 
 void handleManifest(AsyncWebServerRequest *request) {
-  // Dynamisches Manifest mit echten Dateipfaden
   String manifest = R"({
     "name": "Lichttester",
     "short_name": "Lichter",
@@ -664,91 +606,57 @@ void handleManifest(AsyncWebServerRequest *request) {
     "theme_color": "#6200EE",
     "background_color": "#ECEFF1",
     "icons": [
-      {
-        "src": "logo-192.png",
-        "sizes": "192x192",
-        "type": "image/png",
-        "purpose": "any"
-      },
-      {
-        "src": "logo-512.png",
-        "sizes": "512x512",
-        "type": "image/png",
-        "purpose": "any"
-      }
+      { "src": "logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+      { "src": "logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
     ]
   })";
-  
   request->send(200, "application/manifest+json", manifest);
 }
-//  server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-//  server.sendHeader("Pragma", "no-cache");
-//  server.sendHeader("Expires", "0");
 
-// Service Worker Handler
 void handleServiceWorker(AsyncWebServerRequest *request) {
   String js = R"(
     const CACHE_NAME = 'lichttester-final-v2';
-    const ASSETS = [
-      '/',
-      '/index.html',
-      '/manifest.json',
-      '/?source=pwa'
-    ];
-
+    const ASSETS = ['/', '/index.html', '/manifest.json', '/?source=pwa'];
     self.addEventListener('install', (e) => {
-      e.waitUntil(
-        caches.open(CACHE_NAME)
-          .then(cache => cache.addAll(ASSETS))
-          .then(() => self.skipWaiting())
-      );
+      e.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
     });
-
     self.addEventListener('fetch', (e) => {
-      e.respondWith(
-        caches.match(e.request)
-          .then(response => response || fetch(e.request))
-      );
+      e.respondWith(caches.match(e.request).then(response => response || fetch(e.request)));
     });
   )";
   request->send(200, "application/javascript", js);
 }
 
 void handleRoot(AsyncWebServerRequest *request) {
-  // HTTPS-Umleitung prüfen
-  if(request->header("X-Forwarded-Proto") == "http") {
+  if (request->header("X-Forwarded-Proto") == "http") {
     String redirectUrl = "https://" + request->header("Host") + request->url();
     AsyncWebServerResponse *response = request->beginResponse(301);
     response->addHeader("Location", redirectUrl);
     request->send(response);
     return;
   }
-  
-  // Normale Antwort
   request->send(200, "text/html", generatePage());
 }
 
+// ======================= setup / loop =======================
 void setup() {
   Serial.begin(115200);
   EEPROM.begin(EEPROM_SIZE);
 
+  // LED initialisieren & Boot-Muster
+  setupStatusLed();
+  selectPattern(&PAT_BOOT);
+
+  // Erstinitialisierung EEPROM
   uint8_t magic = EEPROM.read(MAGIC_ADDR);
   if (magic != MAGIC_VALUE) {
-    // Erststart: Felder leeren
     for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, 0);
     for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, 0);
-    EEPROM.write(TEST_DURATION_ADDR, 3);   // Default
+    EEPROM.write(TEST_DURATION_ADDR, 3);
     EEPROM.write(MAGIC_ADDR, MAGIC_VALUE);
     EEPROM.commit();
   }
 
-  // RGB LED Pins initialisieren
-  pinMode(RGB_RED_PIN, OUTPUT);
-  pinMode(RGB_GREEN_PIN, OUTPUT);
-  pinMode(RGB_BLUE_PIN, OUTPUT);
-  setRgbColor(0, 0, 255); // Blau während des Starts
-
-  // Versionhinweis ausgeben
   Serial.println(F("\n\n==================================="));
   Serial.print(F("TrailLight Pro Firmware v"));
   Serial.println(FW_VERSION);
@@ -756,23 +664,25 @@ void setup() {
   Serial.println(BUILD_DATE);
   Serial.println(F("==================================="));
 
-  // Testdauer aus EEPROM laden
   testDuration = loadTestDuration();
-  //setup Battery pin
-  analogReadResolution(12);       // 12-Bit-ADC (0-4095)
 
-  // SPIFFS nur initialisieren, aber keine Datei vorab erstellen
-  if(!SPIFFS.begin(true)) {
+  // ADC vorbereiten
+  analogReadResolution(12);
+
+  // SPIFFS
+  if (!SPIFFS.begin(true)) {
     Serial.println("SPIFFS Mount Failed");
   }
 
+  // WLAN
   WiFi.setAutoReconnect(true);
   WiFi.persistent(true);
-  
   connectToWiFi();
+
+  // Ausgänge
   setupPins();
 
-  // mDNS initialisieren
+  // mDNS
   if (!MDNS.begin(DEVICE_HOSTNAME)) {
     Serial.println("Error setting up MDNS responder!");
   } else {
@@ -782,30 +692,35 @@ void setup() {
     Serial.println(".local");
   }
 
-
+  // Webserver
   server.on("/", HTTP_GET, handleRoot);
   server.on("/toggle", HTTP_GET, handleToggle);
-  server.on("/status",HTTP_GET, handleStatus);
-  server.on("/battery",HTTP_GET, handleBattery);
-  server.on("/manifest.json",HTTP_GET, handleManifest);
-  server.on("/sw.js",HTTP_GET,  handleServiceWorker);
+  server.on("/status", HTTP_GET, handleStatus);
+  server.on("/battery", HTTP_GET, handleBattery);
+  server.on("/manifest.json", HTTP_GET, handleManifest);
+  server.on("/sw.js", HTTP_GET, handleServiceWorker);
   server.on("/saveall", HTTP_POST, handleSettings);
-  server.on("/scanwifi",HTTP_GET, handleScanWifi);
-  server.on("/style.css",HTTP_GET, handleCSS);
-  server.on("/script.js",HTTP_GET, handleScript);
-    // Neue Handler für die Bilder
+  server.on("/scanwifi", HTTP_GET, handleScanWifi);
+  server.on("/style.css", HTTP_GET, handleCSS);
+  server.on("/script.js", HTTP_GET, handleScript);
   server.on("/logo-192.png", HTTP_GET, handleLogo192);
   server.on("/logo-512.png", HTTP_GET, handleLogo512);
   server.begin();
+
+  // initiale LED-Szene wählen
+  updateLedScene();
 }
 
 void loop() {
-  heartbeat();
-    // Alle 30 Sekunden den Akkustatus prüfen
+  // LED-Szene regelmäßig neu bestimmen
+  updateLedScene();
+  // Blinkmuster abspielen
+  runLedPattern();
+
+  // Akku alle 30 Sekunden aktualisieren
   static unsigned long lastBatteryCheck = 0;
-  if(millis() - lastBatteryCheck > 30000) {
+  if (millis() - lastBatteryCheck > 30000) {
     getBatteryStatus();
     lastBatteryCheck = millis();
   }
-  
 }
