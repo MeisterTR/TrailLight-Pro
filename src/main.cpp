@@ -6,6 +6,8 @@
 #include "logo.h"
 #include "SPIFFS.h"
 #include <ESPmDNS.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include "tlp_ble.h"
 
 // ======================= EEPROM-Konfiguration =======================
@@ -13,6 +15,7 @@
 #define SSID_ADDR 0
 #define PASS_ADDR 32
 #define TEST_DURATION_ADDR 96
+#define SHUTOFF_ADDR 97           // Ruhezeit in Minuten, 0 = aus
 #define MAGIC_ADDR 101
 #define MAGIC_VALUE 0x42
 // Ab Adresse 110 liegt die Fernbedienung (eigenes Magic, s. tlp_ble.cpp).
@@ -21,7 +24,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0106";
+const char* FW_VERSION = "2026.09.0212";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -47,21 +50,46 @@ struct OutputPin {
   const char* name;
   uint8_t activeState;
   float wattage;
+  const char* uiLabel;   // Kurzform für die Oberfläche
+  const char* uiClass;   // Leuchtenart -> Farbe
+  const char* uiBadge;   // amtliche Kennzeichnung
 };
 
+// `name` bleibt unangetastet: daran hängen die BLE-Tastenbelegung und die
+// Auswahlfelder im Einstellungsdialog.
+// Badges sind die amtlichen Kennzeichnungen: S1 Bremsleuchte,
+// F Nebelschlussleuchte, AR Rückfahrscheinwerfer.
 OutputPin outputPins[] = {
-  // Pin, Name, Active State, Leistung (W)
-  {32, "Schlusslicht links", HIGH, 10.0},
-  {33, "Schlusslicht rechts", HIGH, 10.0},
-  {25, "Blinker links", HIGH, 21.0},
-  {26, "Blinker rechts", HIGH, 21.0},
-  {12, "Bremslicht", HIGH, 42.0},
-  {27, "Nebelschlussleuchte", HIGH, 21.0},
-  {14, "Rückfahrscheinwerfer", HIGH, 16.0}
+  // Pin, Name, Active State, Leistung (W), UI-Label, UI-Klasse, Badge
+  {32, "Schlusslicht links",    HIGH, 10.0, "Schlusslicht", "",        "L"},
+  {33, "Schlusslicht rechts",   HIGH, 10.0, "Schlusslicht", "",        "R"},
+  {25, "Blinker links",         HIGH, 21.0, "Blinker",      "l-turn",  "L"},
+  {26, "Blinker rechts",        HIGH, 21.0, "Blinker",      "l-turn",  "R"},
+  {12, "Bremslicht",            HIGH, 42.0, "Bremslicht",   "l-brake", "S1"},
+  {27, "Nebelschlussleuchte",   HIGH, 21.0, "Nebelschluss", "l-fog",   "F"},
+  {14, "Rückfahrscheinwerfer",  HIGH, 16.0, "Rückfahr",     "l-rev",   "AR"}
 };
 
 const size_t pinCount = sizeof(outputPins) / sizeof(OutputPin);
 unsigned int testDuration = 3;
+
+// ======================= Batterieschutz: Ruheabschaltung =======================
+// Zweck: das Gerät hat einen externen Ein/Aus-Schalter. Wird das Ausschalten
+// vergessen, soll der Akku nicht leerlaufen. Dann sind die Lampen längst aus
+// — der Verbraucher ist der ESP32 selbst mit WLAN und BLE (grob 0,4–0,8 W).
+// Deshalb geht er in den Tiefschlaf und nicht bloß die Ausgänge aus.
+//
+// Es ist bewusst KEINE Weckquelle gesetzt: geweckt wird über den externen
+// Schalter, also aus und wieder ein. Genau der Handgriff, der ohnehin ansteht.
+//
+// Gemessen wird ab der letzten bewussten Handlung — Schaltvorgang am
+// Webinterface, Tastendruck auf der Fernbedienung, Testlauf oder Speichern.
+// Das Statuspolling einer offenen Seite zählt absichtlich NICHT mit, sonst
+// hielte ein vergessenes Handy in der Hosentasche das Gerät ewig wach.
+#define SHUTOFF_DEFAULT 10        // Minuten
+#define SHUTOFF_MAX     120
+unsigned int  shutoffMinutes     = SHUTOFF_DEFAULT;
+unsigned long lastSwitchActivity = 0;
 
 // ======================= Ausgänge: gemeinsame Schalt-Logik =======================
 // Webinterface und Fernbedienung gehen beide hier durch, damit die
@@ -139,6 +167,8 @@ bool applyStateMask(uint8_t target, float* powerOut = nullptr,
   if (total > MAX_TOTAL_POWER) return false;
 
   for (size_t i = 0; i < pinCount; i++) setOutput(i, (target & (1 << i)) != 0);
+  // Jeder Schaltvorgang schiebt die Ruheabschaltung nach hinten.
+  lastSwitchActivity = millis();
   return true;
 }
 
@@ -306,6 +336,23 @@ unsigned int loadTestDuration() {
   return duration;
 }
 
+void saveShutoffMinutes(unsigned int minutes) {
+  EEPROM.begin(EEPROM_SIZE);
+  EEPROM.write(SHUTOFF_ADDR, (uint8_t)minutes);
+  EEPROM.commit();
+  EEPROM.end();
+}
+
+unsigned int loadShutoffMinutes() {
+  EEPROM.begin(EEPROM_SIZE);
+  uint8_t v = EEPROM.read(SHUTOFF_ADDR);
+  EEPROM.end();
+  // 0xFF = nie beschrieben (Geräte aus der Zeit vor dieser Funktion).
+  // 0 ist eine gültige Wahl und heißt "keine Abschaltung".
+  if (v == 0xFF || v > SHUTOFF_MAX) return SHUTOFF_DEFAULT;
+  return v;
+}
+
 void saveWiFiCredentials(const String &ssid, const String &password) {
   EEPROM.begin(EEPROM_SIZE);
   for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, i < ssid.length() ? ssid[i] : 0);
@@ -340,7 +387,10 @@ void loadWiFiCredentials() {
 
 // ======================= Hilfsfunktionen =======================
 void setupPins() {
+  // Nach einem Tiefschlaf koennen die Pegel noch festgehalten sein.
+  gpio_deep_sleep_hold_dis();
   for (size_t i = 0; i < pinCount; i++) {
+    gpio_hold_dis((gpio_num_t)outputPins[i].pin);
     pinMode(outputPins[i].pin, OUTPUT);
     digitalWrite(outputPins[i].pin, outputPins[i].activeState == HIGH ? LOW : HIGH);
   }
@@ -410,6 +460,38 @@ String getBatteryStatus() {
 
   // Keine direkte LED-Umschaltung hier; das macht updateLedScene()
   return String(batteryPercent, 1) + "% (" + String(batteryVoltage, 2) + "V)";
+}
+
+// ======================= Tiefschlaf =======================
+void enterDeepSleep() {
+  Serial.printf("\n[AUTO] %u min ohne Bedienung - Tiefschlaf zum Akkuschutz\n",
+                shutoffMinutes);
+  Serial.println(F("[AUTO] Aufwecken: Geraet am Schalter aus und wieder ein."));
+
+  applyStateMask(0);                 // Lampen aus, bevor irgendetwas einschläft
+
+  // Die Ausgangspegel im Schlaf festhalten. Ohne das gehen die Pins in den
+  // Hochohmzustand — bei aktiv-HIGH-Relais entscheidet dann die Beschaltung
+  // der Platine, ob eine Lampe anzieht. Alle sieben Pins sind RTC-fähig,
+  // der Halt funktioniert also für jeden davon.
+  for (size_t i = 0; i < pinCount; i++) {
+    gpio_hold_en((gpio_num_t)outputPins[i].pin);
+  }
+  gpio_deep_sleep_hold_en();
+
+  // Kurzes Signal, damit man am Gerät sieht, was passiert ist.
+  for (uint8_t i = 0; i < 3; i++) {
+    analogWrite(STATUS_LED_PIN, LED_ON_DUTY); delay(90);
+    analogWrite(STATUS_LED_PIN, 0);           delay(90);
+  }
+
+  WiFi.disconnect(true);
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  Serial.flush();
+
+  // Ohne konfigurierte Weckquelle bleibt er liegen, bis Strom neu kommt.
+  esp_deep_sleep_start();
 }
 
 // ======================= Netzwerk/Modi =======================
@@ -493,14 +575,29 @@ String generatePage() {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#14161a">
+  <!-- iOS startet ueber "Zum Home-Bildschirm" auch ohne HTTPS ohne
+       Adresszeile; Android braucht dafuer den Vollbild-Knopf. -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="TrailLight Pro">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/style.css">
   <script src="/script.js"></script>
   <link rel="icon" href="/logo-192.png" type="image/png">
   <title>TrailLight Pro</title>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto&display=swap" rel="stylesheet">
 </head>
 <body>
+<!-- Icon-Sprite. Ersatz fuer die Material-Icons-Schrift, die nie eingebunden
+     war -- deshalb stand im Dialog woertlich "wifi" und "battery_full". -->
+<svg style="display:none"><defs>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8.5a16 16 0 0 1 20 0M5.5 12.5a11 11 0 0 1 13 0M9 16.5a6 6 0 0 1 6 0"/><path d="M12 20h.01"/></symbol>
+<symbol id="i-bat" viewBox="0 0 24 24"><rect x="2" y="8" width="16" height="9" rx="2"/><path d="M21 11v3"/></symbol>
+<symbol id="i-bt" viewBox="0 0 24 24"><path d="m7 7 10 10-5 4V3l5 4L7 17"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+<symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+<symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+</defs></svg>
 <header>
   <img src="/logo-192.png" alt="Logo">
   <h1>TrailLight Pro</h1>
@@ -513,7 +610,17 @@ String generatePage() {
 
   html += String(static_cast<int>(batteryPercent)) + R"rawliteral(%</span>
     </div>
-    <button class="settings-btn" onclick="openSettings()">⚙️</button>
+    <!-- Vollbild blendet die Adresszeile aus. Braucht eine Nutzergeste, geht
+         also nur per Knopf - dafuer ohne HTTPS. Versteckt sich selbst, wenn
+         der Browser die Fullscreen-API nicht kann (z. B. iOS Safari). -->
+    <button class="settings-btn" id="fsBtn" onclick="toggleFullscreen()"
+            aria-label="Vollbild" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round"><use href="#i-full" id="fsIcon"/></svg>
+    </button>
+    <button class="settings-btn" onclick="openSettings()" aria-label="Einstellungen">
+      <svg viewBox="0 0 24 24"><path d="M12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5zm7.4-2.5a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1l-.4-2.5h-4l-.4 2.5a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4z"/></svg>
+    </button>
   </div>
 </header>
 <div id="wifiModal" class="modal">
@@ -539,18 +646,21 @@ String generatePage() {
   html += (isAPMode ? "var(--warn-bg)" : "var(--ok-bg)");
   html += R"rawliteral(;"><div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
   html += (isAPMode ? "var(--warn)" : "var(--ok)");
-  html += R"rawliteral(;"><i class="material-icons">)rawliteral";
-  html += (isAPMode ? "wifi_tethering" : "wifi");
-  html += R"rawliteral(</i></div><div class="mdc-chip__text">)rawliteral";
+  // AP und Station teilen sich dasselbe Symbol; unterschieden wird ueber
+  // die Farbe und den Text daneben.
+  html += R"rawliteral(;"><svg class="ic"><use href="#i-wifi"/></svg></div><div class="mdc-chip__text">)rawliteral";
   html += (isAPMode ? "AP-Modus" : "WLAN: " + saved_ssid);
   html += R"rawliteral(</div></div>
       <div class="mdc-chip battery-chip" style="background-color: var(--ok-bg);">
         <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: var(--ok);">
-          <i class="material-icons">battery_full</i>
+          <svg class="ic"><use href="#i-bat"/></svg>
         </div>
-        <div class="mdc-chip__text">
-          ${String((batteryVoltage * 6), 2)}V
-        </div>
+        <div class="mdc-chip__text">)rawliteral";
+  // War ein JS-Template-Literal in einem C++-Rohstring: der Text
+  // "${String((batteryVoltage * 6), 2)}V" stand woertlich auf der Seite,
+  // bis das JavaScript ihn ueberschrieben hat.
+  html += String(batteryVoltage * 6, 2) + "V";
+  html += R"rawliteral(</div>
       </div>
     </div>
     <div class="input-container">
@@ -558,6 +668,16 @@ String generatePage() {
         <label class="mdc-text-field__label">Testdauer (Sekunden)</label>
         <input type="number" id="testDuration" class="mdc-text-field__input" min="1" max="10" value=")rawliteral";
   html += String(testDuration);
+  html += R"rawliteral(" style="text-align: center;">
+      </div>
+    </div>
+    <div class="input-container">
+      <div class="mdc-text-field">
+        <label class="mdc-text-field__label">Ruhe-Abschaltung (Min., 0 = nie)</label>
+        <input type="number" id="shutoffMinutes" class="mdc-text-field__input" min="0" max=")rawliteral";
+  html += String(SHUTOFF_MAX);
+  html += R"rawliteral(" value=")rawliteral";
+  html += String(shutoffMinutes);
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
@@ -580,7 +700,7 @@ String generatePage() {
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
-    <button class="mdc-button" onclick="saveAllSettings()">
+    <button class="mdc-button primary" onclick="saveAllSettings()">
       <span class="mdc-button__label">Einstellungen speichern</span>
     </button>
     <!-- Fernbedienung: Inhalt baut script.js aus /remote/config -->
@@ -615,22 +735,32 @@ String generatePage() {
     <p id="currentPower" style="text-align: center; font-size: 16px; color: var(--muted);">
       Aktuelle Leistung: <span id="powerValue">0</span>W
     </p>
-    <button class="mdc-button" style="background-color: var(--danger);" onclick="closeWarningModal()">
+    <button class="mdc-button danger" onclick="closeWarningModal()">
       <span class="mdc-button__label">Verstanden</span>
     </button>
   </div>
 </div>
 <div class="container">
-  <button class="button" id="testAllBtn" onclick="startTestMode()">Testmodus starten</button>
-  <div class="progress-container" id="progressContainer" style="display:none;">
-    <div class="progress-bar" id="progressBar"></div>
-  </div>
+  <!-- Der Fortschritt laeuft als Fuellung IM Knopf (CSS-Variable --p), nicht
+       als eigene Leiste darueber: kein Layoutsprung beim Start, und im
+       Ruhezustand ist --p:0 und damit nichts zu sehen.
+       Die Beschriftung steht in einem span, weil sie ueber der Fuellung
+       liegen muss - und weil das JavaScript sonst den Fuell-Knoten
+       ueberschreiben wuerde. -->
+  <button class="testbtn" id="testAllBtn" onclick="startTestMode()">
+    <span id="testLabel">Testlauf starten</span>
+  </button>
 )rawliteral";
 
   for (size_t i = 0; i < pinCount; i++) {
-    html += "<button class=\"button\" id=\"btn" + String(i) + "\" onclick=\"togglePin(" + String(i) + ")\">";
-    html += outputPins[i].name;
-    html += "</button>\n";
+    html += "<button class=\"button ";
+    html += outputPins[i].uiClass;
+    html += "\" id=\"btn" + String(i) + "\" onclick=\"togglePin(" + String(i) + ")\"";
+    html += " aria-pressed=\"false\">";
+    html += outputPins[i].uiLabel;
+    html += "<b>";
+    html += outputPins[i].uiBadge;
+    html += "</b></button>\n";
   }
 
   html += R"rawliteral(
@@ -661,8 +791,21 @@ void handleToggle(AsyncWebServerRequest *request) {
     return;
   }
 
-  uint8_t before  = currentStateMask();
-  uint8_t target  = before ^ (uint8_t)(1 << id);
+  uint8_t before = currentStateMask();
+  uint8_t bit    = (uint8_t)(1 << id);
+  uint8_t target;
+
+  // Optionales state=0|1 setzt gezielt, ohne Parameter wird umgeschaltet.
+  // Der Testlauf braucht das: reines Umschalten dreht eine bereits
+  // brennende Leuchte genau falsch herum.
+  if (request->hasParam("state")) {
+    target = (request->getParam("state")->value().toInt() != 0)
+             ? (uint8_t)(before | bit)
+             : (uint8_t)(before & ~bit);
+  } else {
+    target = (uint8_t)(before ^ bit);
+  }
+
   uint8_t protect = (uint8_t)(target & ~before);   // was gerade angefordert wird
 
   float   totalPower = 0;
@@ -715,6 +858,18 @@ void handleSettings(AsyncWebServerRequest *request) {
 
   testDuration = newDuration;
   saveTestDuration(testDuration);
+
+  // Optional, damit ein aelterer Client den Wert nicht ungewollt loescht.
+  if (request->hasParam("shutoff", true)) {
+    long v = request->getParam("shutoff", true)->value().toInt();
+    if (v < 0) v = 0;
+    if (v > SHUTOFF_MAX) v = SHUTOFF_MAX;
+    shutoffMinutes = (unsigned int)v;
+    saveShutoffMinutes(shutoffMinutes);
+    lastSwitchActivity = millis();     // neue Frist ab jetzt
+    Serial.printf("Ruheabschaltung: %s\n",
+                  shutoffMinutes ? (String(shutoffMinutes) + " min").c_str() : "aus");
+  }
 
   bool wifiChanged = (newSSID != saved_ssid) || (newPassword != saved_password);
   saveWiFiCredentials(newSSID, newPassword);
@@ -899,8 +1054,8 @@ void handleLogo512(AsyncWebServerRequest *request) {
 
 void handleManifest(AsyncWebServerRequest *request) {
   String manifest = R"({
-    "name": "Lichttester",
-    "short_name": "Lichter",
+    "name": "TrailLight Pro",
+    "short_name": "TrailLight",
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
@@ -955,6 +1110,7 @@ void setup() {
     for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, 0);
     for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, 0);
     EEPROM.write(TEST_DURATION_ADDR, 3);
+    EEPROM.write(SHUTOFF_ADDR, SHUTOFF_DEFAULT);
     EEPROM.write(MAGIC_ADDR, MAGIC_VALUE);
     EEPROM.commit();
   }
@@ -966,7 +1122,10 @@ void setup() {
   Serial.println(BUILD_DATE);
   Serial.println(F("==================================="));
 
-  testDuration = loadTestDuration();
+  testDuration   = loadTestDuration();
+  shutoffMinutes = loadShutoffMinutes();
+  Serial.printf("Ruheabschaltung: %s\n",
+                shutoffMinutes ? (String(shutoffMinutes) + " min").c_str() : "aus");
 
   // ADC vorbereiten
   analogReadResolution(12);
@@ -1033,6 +1192,16 @@ void loop() {
 
   // Fernbedienung: Reconnect und Tastendrücke abarbeiten
   TlpBle::loop();
+
+  // Batterieschutz: nach Ruhezeit in den Tiefschlaf. Geprueft wird auch,
+  // wenn nichts brennt — gerade der vergessene Leerlauf ist der teure Fall.
+  static unsigned long lastShutoffCheck = 0;
+  if (shutoffMinutes > 0 && millis() - lastShutoffCheck > 1000) {
+    lastShutoffCheck = millis();
+    if (millis() - lastSwitchActivity > (unsigned long)shutoffMinutes * 60000UL) {
+      enterDeepSleep();    // kehrt nicht zurueck
+    }
+  }
 
   // Akku alle 30 Sekunden aktualisieren
   static unsigned long lastBatteryCheck = 0;

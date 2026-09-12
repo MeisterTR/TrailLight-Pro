@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', function() {
   initMaterialInputs();
   setupRippleEffects();
   setupModalCloseHandlers();
+  initFullscreen();
   
   // Initiale Statusabfragen
   updateStatus();
@@ -15,20 +16,10 @@ document.addEventListener('DOMContentLoaded', function() {
   setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);
 });
 
-function initMaterialInputs() {
-  const inputs = document.querySelectorAll('.mdc-text-field__input');
-  inputs.forEach(input => {
-    input.addEventListener('focus', function() {
-      this.parentNode.querySelector('.mdc-text-field__label').style.color = 'var(--accent)';
-      this.parentNode.querySelector('.mdc-text-field__input').style.borderBottomColor = 'var(--accent)';
-    });
-
-    input.addEventListener('blur', function() {
-      this.parentNode.querySelector('.mdc-text-field__label').style.color = 'var(--accent-2)';
-      this.parentNode.querySelector('.mdc-text-field__input').style.borderBottomColor = 'var(--accent-2)';
-    });
-  });
-}
+// Den Fokus faerbt jetzt das Stylesheet (.mdc-text-field__input:focus).
+// Die frueheren Inline-Styles ueberschrieben das nur und liessen sich
+// danach nicht mehr sauber zuruecknehmen.
+function initMaterialInputs() {}
 
 function setupRippleEffects() {
   document.querySelectorAll('.mdc-button').forEach(button => {
@@ -66,6 +57,15 @@ function closeWarningModal() {
   document.getElementById("warningModal").style.display = "none";
 }
 
+// Ein Zustand, eine Schreibweise -- Handschaltung und Testlauf sehen gleich
+// aus. Der Ruhezustand ist "aus", deshalb .on statt des frueheren .off:
+// so kommen die Leuchten dunkel vom Server und blitzen beim Laden nicht auf.
+function setLampState(btn, on) {
+  if (!btn) return;
+  btn.classList.toggle('on', !!on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
 function togglePin(id) {
   vibrate(30);
 
@@ -77,11 +77,7 @@ function togglePin(id) {
         showPowerWarning(data.currentPower);
       } else {
         const btn = document.getElementById("btn" + id);
-        if (data.state == 1) {
-          btn.classList.remove('off');
-        } else {
-          btn.classList.add('off');
-        }
+        setLampState(btn, data.state == 1);
         // Bei Lastabwurf ist noch eine zweite Lampe ausgegangen.
         if (data.shed) {
           vibrate(120);
@@ -121,12 +117,7 @@ function loadStatus() {
     .then(response => response.json())
     .then(states => {
       for (let i = 0; i < states.length; i++) {
-        const btn = document.getElementById("btn" + i);
-        if (states[i] == 1) {
-          btn.classList.remove('off');
-        } else {
-          btn.classList.add('off');
-        }
+        setLampState(document.getElementById("btn" + i), states[i] == 1);
       }
     });
 }
@@ -159,24 +150,20 @@ function updateBatteryChip(percent, voltage) {
   const batteryChip = document.querySelector(".mdc-chip.battery-chip");
   if (!batteryChip) return;
   
-  let bgColor, iconColor, icon;
+  // Das Sprite hat ein Batteriesymbol; den Ladezustand traegt die Farbe.
+  // (Frueher wurde hier der Name einer Icon-Ligatur gesetzt — das <i> gibt
+  // es nicht mehr, der Zugriff waere ins Leere gelaufen.)
+  let bgColor, iconColor;
   if (voltage < 1.5) {
-    bgColor = "var(--danger-bg)";
-    iconColor = "var(--danger)";
-    icon = "battery_alert";
+    bgColor = "var(--danger-bg)"; iconColor = "var(--danger)";
   } else if (voltage < 1.8) {
-    bgColor = "var(--warn-bg)";
-    iconColor = "var(--warn)";
-    icon = "battery_std";
+    bgColor = "var(--warn-bg)";   iconColor = "var(--warn)";
   } else {
-    bgColor = "var(--ok-bg)";
-    iconColor = "var(--ok)";
-    icon = "battery_full";
+    bgColor = "var(--ok-bg)";     iconColor = "var(--ok)";
   }
-  
+
   batteryChip.style.backgroundColor = bgColor;
   batteryChip.querySelector(".mdc-chip__icon").style.color = iconColor;
-  batteryChip.querySelector(".mdc-chip__icon i").textContent = icon;
   batteryChip.querySelector(".mdc-chip__text").textContent = `${(voltage * 6).toFixed(2)}V`;
 }
 
@@ -195,15 +182,17 @@ function closeModal() {
 function saveAllSettings() {
   vibrate(30);
   const duration = document.getElementById("testDuration").value;
+  const shutoff = document.getElementById("shutoffMinutes").value;
   const ssid = document.getElementById("wifiSsid").value;
   const password = document.getElementById("wifiPassword").value;
-  
+
   fetch("/saveall", {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
     },
-    body: "duration=" + duration + "&ssid=" + encodeURIComponent(ssid) + 
+    body: "duration=" + duration + "&shutoff=" + encodeURIComponent(shutoff) +
+          "&ssid=" + encodeURIComponent(ssid) +
           "&password=" + encodeURIComponent(password)
   })
   .then(response => response.json())
@@ -273,76 +262,92 @@ function showConfirmationNotice(message) {
   }, 3000);
 }
 
+// Testlauf: schaltet der Reihe nach jede Leuchte fuer `testDuration`
+// Sekunden ein. Waehrend des Laufs wird der Knopf zum Stopp-Knopf.
+let testTimer = null;
+let testPin   = null;
+
+function testButton() {
+  return document.getElementById("testAllBtn");
+}
+
+// Fortschritt steckt als --p im Knopf selbst; 0% heisst unsichtbar.
+function setTestProgress(percent) {
+  const p = Math.max(0, Math.min(100, percent));
+  testButton().style.setProperty('--p', p + '%');
+}
+
+// Nur das span beschriften -- textContent auf dem Knopf wuerde die
+// Fuellung mit wegwerfen.
+function setTestLabel(text) {
+  const el = document.getElementById("testLabel");
+  if (el) el.textContent = text;
+}
+
 function startTestMode() {
+  if (testTimer) { stopTestMode(); return; }   // laeuft schon -> abbrechen
   vibrate(50);
-  const btn = document.getElementById("testAllBtn");
-  btn.disabled = true;
-  const progressContainer = document.getElementById("progressContainer");
-  const progressBar = document.getElementById("progressBar");
-  progressContainer.style.display = "block";
-  progressBar.style.width = "100%";
-  
-  const duration = parseInt(document.getElementById("testDuration").value);
-  const totalTestTime = duration * 7; // anzahl Pins
-  let remainingTime = totalTestTime;
-  let currentIndex = 0;
-  let currentTestPin = null;
 
-  document.querySelectorAll('.button.active').forEach(btn => {
-    btn.classList.remove('active');
-  });
+  const btn   = testButton();
+  const lamps = document.querySelectorAll('.container .button').length;
+  const duration = Math.max(1, parseInt(document.getElementById("testDuration").value) || 3);
 
-  const updateProgress = () => {
-    const progress = (remainingTime / totalTestTime) * 100;
-    progressBar.style.width = progress + "%";
-    
-    if(progress < 20) {
-      progressBar.style.background = "linear-gradient(to right, #FF5722, #FF9800)";
+  btn.classList.add("running");
+  setTestLabel("Stoppen");
+  setTestProgress(100);
+
+  // Alles aus, damit der Lauf von einem definierten Zustand startet.
+  for (let i = 0; i < lamps; i++) {
+    fetch("/toggle?pin=" + i + "&state=0");
+    setLampState(document.getElementById("btn" + i), false);
+  }
+
+  const total = duration * lamps;
+  let remaining = total;
+  let index = 0;
+  testPin = null;
+
+  const activateNext = () => {
+    if (testPin !== null) {
+      fetch("/toggle?pin=" + testPin + "&state=0");
+      setLampState(document.getElementById("btn" + testPin), false);
+      testPin = null;
     }
+    if (index >= lamps) { stopTestMode(); return; }
+
+    testPin = index++;
+    const pin = testPin;
+    fetch("/toggle?pin=" + pin + "&state=1").then(() => {
+      vibrate(50);
+      setLampState(document.getElementById("btn" + pin), true);
+    });
   };
 
-  const activateNextLight = () => {
-    if (currentTestPin !== null) {
-      fetch("/toggle?pin=" + currentTestPin + "&state=0");
-      document.getElementById("btn"+currentTestPin).classList.remove('active');
-    }
+  activateNext();
 
-    if (currentIndex >= 7) { //azahl Outputs
-      clearInterval(testInterval);
-      btn.disabled = false;
-      progressContainer.style.display = "none";
-      return;
-    }
-
-    currentTestPin = currentIndex;
-    fetch("/toggle?pin=" + currentTestPin + "&state=1")
-      .then(() => {
-        vibrate(50);
-        document.getElementById("btn"+currentTestPin).classList.add('active');
-      });
-    
-    currentIndex++;
-  };
-
-  activateNextLight();
-
-  const testInterval = setInterval(() => {
-    remainingTime--;
-    updateProgress();
-    
-    if (remainingTime % duration === 0) {
-      activateNextLight();
-    }
-
-    if (remainingTime <= 0) {
-      clearInterval(testInterval);
-    }
+  testTimer = setInterval(() => {
+    remaining--;
+    setTestProgress((remaining / total) * 100);
+    if (remaining <= 0) { stopTestMode(); return; }
+    if (remaining % duration === 0) activateNext();
   }, 1000);
 }
 
-// Der Scan laeuft auf dem ESP32 jetzt asynchron, damit der AP dabei stehen
-// bleibt. Also Dialog sofort zeigen und auf das Ergebnis warten.
-let wifiScanTimer = null;
+function stopTestMode() {
+  if (testTimer) { clearInterval(testTimer); testTimer = null; }
+
+  if (testPin !== null) {
+    fetch("/toggle?pin=" + testPin + "&state=0");
+    setLampState(document.getElementById("btn" + testPin), false);
+    testPin = null;
+  }
+
+  const btn = testButton();
+  btn.classList.remove("running");
+  setTestLabel("Testlauf starten");
+  setTestProgress(0);          // Fuellung verschwindet, kein Rest bleibt stehen
+  loadStatus();
+}
 
 function scanWifiNetworks() {
   document.getElementById('wifiModal').style.display = 'block';
@@ -384,7 +389,7 @@ function renderWifiList(networks) {
       networks.forEach(network => {
         const item = document.createElement('div');
         item.style.padding = '10px';
-        item.style.borderBottom = '1px solid var(--border)';
+        item.style.borderBottom = '1px solid var(--line)';
         item.style.display = 'flex';
         item.style.justifyContent = 'space-between';
         item.style.alignItems = 'center';
@@ -404,7 +409,7 @@ function renderWifiList(networks) {
         selectBtn.style.padding = '5px 10px';
         selectBtn.style.borderRadius = '4px';
         selectBtn.style.border = 'none';
-        selectBtn.style.backgroundColor = 'var(--accent-2)';
+        selectBtn.style.backgroundColor = 'var(--accent)';
         selectBtn.style.color = 'white';
         selectBtn.onclick = () => {
           document.getElementById('wifiSsid').value = network.ssid;
@@ -485,7 +490,7 @@ function updateRemoteStatus() {
 // Emoji statt material-icons: die Icon-Schrift ist nirgends eingebunden und
 // im AP-Modus waere Google Fonts ohnehin nicht erreichbar.
 function applyRemoteStatusChip(chip, cfg) {
-  let bg = 'var(--neutral-bg)', fg = 'var(--muted)', icon = '⚪';
+  let bg = 'var(--surface-2)', fg = 'var(--muted)', icon = '⚪';
   if (cfg.connected) {
     bg = 'var(--ok-bg)'; fg = 'var(--ok)'; icon = '🔗';
   } else if (cfg.scanning || cfg.status === 'verbindet') {
@@ -512,8 +517,7 @@ function renderRemoteSection(cfg) {
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;' +
       'width:100%;box-sizing:border-box;">' +
       '<span style="flex:1 1 40%;min-width:0;font-size:14px;">' + b.name + '</span>' +
-      '<select id="remoteMap' + i + '" style="flex:1 1 55%;min-width:0;padding:8px;' +
-        'border-radius:4px;font-size:14px;">' +
+      '<select id="remoteMap' + i + '" style="flex:1 1 55%;">' +
         options(b.action) +
       '</select>' +
     '</div>').join('');
@@ -545,12 +549,12 @@ function renderRemoteSection(cfg) {
         '<span class="mdc-button__label">Verbinden</span></button>' +
       '<button class="mdc-button" style="flex:1 1 45%;" onclick="remoteAction(\'disconnect\')">' +
         '<span class="mdc-button__label">Trennen</span></button>' +
-      '<button class="mdc-button" style="flex:1 1 45%;background-color:var(--danger);" onclick="remoteAction(\'forget\')">' +
+      '<button class="mdc-button danger" style="flex:1 1 45%;" onclick="remoteAction(\'forget\')">' +
         '<span class="mdc-button__label">Kopplung löschen</span></button>' +
     '</div>' +
     '<div style="font-size:14px;font-weight:bold;margin-bottom:10px;">Tastenbelegung</div>' +
     rows +
-    '<button class="mdc-button" onclick="saveRemoteSettings()">' +
+    '<button class="mdc-button primary" onclick="saveRemoteSettings()">' +
       '<span class="mdc-button__label">Fernbedienung speichern</span></button>';
 
   applyRemoteStatusChip(document.getElementById('remoteStatusChip'), cfg);
@@ -648,7 +652,7 @@ function renderBleList(devices) {
 
   devices.forEach(dev => {
     const item = document.createElement('div');
-    item.style.cssText = 'padding:10px;border-bottom:1px solid var(--border);display:flex;' +
+    item.style.cssText = 'padding:10px;border-bottom:1px solid var(--line);display:flex;' +
                          'justify-content:space-between;align-items:center;gap:8px;';
 
     const label = document.createElement('div');
@@ -665,7 +669,7 @@ function renderBleList(devices) {
     const selectBtn = document.createElement('button');
     selectBtn.textContent = 'Auswählen';
     selectBtn.style.cssText = 'padding:5px 10px;border-radius:4px;border:none;' +
-                              'background-color:var(--accent-2);color:white;';
+                              'background-color:var(--accent);color:white;';
     selectBtn.onclick = () => {
       document.getElementById('remoteMac').value = dev.mac;
       document.getElementById('remoteType').value = dev.type;
@@ -682,6 +686,72 @@ function renderBleList(devices) {
     item.appendChild(selectBtn);
     list.appendChild(item);
   });
+}
+
+// ======================= Vollbild =======================
+// Blendet die Adresszeile aus. Ohne HTTPS ist das der einzige Weg: die
+// PWA-Installation (display:standalone) verlangt einen sicheren Kontext,
+// den http://traillightpro.local nicht erfuellt.
+//
+// Der Browser erlaubt Vollbild nur aus einer Nutzergeste heraus, also nie
+// automatisch beim Laden. Wer es einmal eingeschaltet hat, bekommt es
+// deshalb beim naechsten Start mit dem ersten Tipp irgendwo zurueck.
+
+const FS_PREF = 'tlp_fullscreen';
+
+function fullscreenSupported() {
+  return !!document.documentElement.requestFullscreen;
+}
+
+function isFullscreen() {
+  return !!document.fullscreenElement;
+}
+
+function prefWanted() {
+  try { return localStorage.getItem(FS_PREF) === '1'; } catch (e) { return false; }
+}
+
+function setPref(on) {
+  try { localStorage.setItem(FS_PREF, on ? '1' : '0'); } catch (e) { /* Privatmodus */ }
+}
+
+function toggleFullscreen() {
+  vibrate(30);
+  if (isFullscreen()) {
+    setPref(false);
+    if (document.exitFullscreen) document.exitFullscreen();
+  } else {
+    setPref(true);
+    const p = document.documentElement.requestFullscreen();
+    // Manche Browser lehnen ab (Berechtigung, iOS) - dann Wunsch zuruecknehmen.
+    if (p && p.catch) p.catch(() => setPref(false));
+  }
+}
+
+function updateFullscreenButton() {
+  const btn = document.getElementById('fsBtn');
+  if (!btn) return;
+  btn.hidden = !fullscreenSupported();
+  const icon = document.getElementById('fsIcon');
+  if (icon) icon.setAttribute('href', isFullscreen() ? '#i-exit' : '#i-full');
+  btn.setAttribute('aria-label', isFullscreen() ? 'Vollbild beenden' : 'Vollbild');
+}
+
+function initFullscreen() {
+  if (!fullscreenSupported()) return;      // Knopf bleibt versteckt
+  updateFullscreenButton();
+  document.addEventListener('fullscreenchange', updateFullscreenButton);
+
+  // Einmal gewuenscht: beim naechsten Start mit der ersten Geste wiederholen.
+  if (!prefWanted()) return;
+  const resume = () => {
+    document.removeEventListener('pointerdown', resume);
+    if (!isFullscreen()) {
+      const p = document.documentElement.requestFullscreen();
+      if (p && p.catch) p.catch(() => {});
+    }
+  };
+  document.addEventListener('pointerdown', resume, { once: true });
 }
 
 function vibrate(ms = 50) {

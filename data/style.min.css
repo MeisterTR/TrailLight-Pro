@@ -1,62 +1,230 @@
-.container,body,header{display:flex}.button,.container,.modal{padding:20px}.button,.close-btn,.mdc-button,.settings-btn{cursor:pointer}body{font-family:Roboto,sans-serif;background:#eceff1;margin:0;flex-direction:column;min-height:100vh}header{background-color:#ddd;padding:10px;align-items:center;color:#000}header img{height:50px;margin-right:10px}header h1{font-size:24px;margin:0}footer{background:#6200ee;color:#fff;text-align:center;padding:10px;font-size:14px;margin-top:auto;box-shadow:0 -2px 8px rgba(0,0,0,.2)}.container{background:#cfd8dc;flex:1;flex-direction:column;align-items:center}.button{background:#3700b3;color:#fff;border:none;border-radius:12px;margin:10px;font-size:20px;width:90%;max-width:400px;transition:background .3s,transform .2s,box-shadow .3s;box-shadow:0 4px 12px rgba(0,0,0,.3)}.button.off{background:#fff;color:#333}.button:active{transform:scale(.97)}.settings-btn{background:0 0;border:none;font-size:24px;margin-left:auto}.modal{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:85%;max-width:800px;background:#fff;border-radius:8px;box-shadow:0 0 20px rgba(0,0,0,.3);z-index:1000}.modal-header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #ddd;padding-bottom:10px;margin-bottom:15px}.close-btn{background:0 0;border:none;font-size:24px;color:#666}.modal-content{display:flex;flex-direction:column;align-items:center;padding:20px}.input-container{width:90%;max-width:300px;margin:25px 0}.mdc-text-field{width:100%;position:relative}.mdc-text-field__input{width:100%;padding:12px 0;border:none;border-bottom:2px solid #6200ee;background-color:transparent;font-size:16px;text-align:center}.mdc-text-field__label{white-space:nowrap;transform:translateX(-50%) translateY(0);left:50%;top:-20px;color:#6200ee;font-size:14px;background:#fff;padding:0 10px}.mdc-button{background-color:#6200ee;color:#fff;border:none;padding:10px 20px;border-radius:4px;font-size:16px;transition:background .3s}.mdc-button:hover{background-color:#3700b3}.progress-container{width:90%;max-width:400px;height:24px;background:#f0f0f0;border-radius:12px;margin:20px auto;overflow:hidden;display:none;box-shadow:inset 0 1px 3px rgba(0,0,0,.2)}.progress-bar{height:100%;background:linear-gradient(to right,#4caf50,#8bc34a);width:100%;transition:width .5s linear;border-radius:12px}.button.active{position:relative;animation:1.5s infinite pulse;border:2px solid #4caf50}.button.active::after{content:"✓";position:absolute;right:15px;top:50%;transform:translateY(-50%);font-size:24px}@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}.header-right{display:flex;align-items:center;margin-left:auto}.battery-container{display:flex;align-items:center;margin-right:15px;font-size:14px}.battery-icon{width:24px;height:12px;border:1px solid #333;border-radius:2px;position:relative;margin-right:5px}.battery-icon::before{content:"";position:absolute;right:-3px;top:3px;width:2px;height:6px;background:#333;border-radius:0 1px 1px 0}.battery-level{position:absolute;top:1px;left:1px;bottom:1px;background:#4caf50;border-radius:1px}.battery-percent{color:#333}.battery-low .battery-level{background:#f44336}.mdc-chip{display:inline-flex;align-items:center;padding:0 12px;border-radius:16px;height:32px;font-size:14px;font-weight:500;box-shadow:0 2px 4px rgba(0,0,0,.1);transition:.3s cubic-bezier(.4, 0, .2, 1)}.mdc-chip__icon{margin-right:8px;margin-left:-4px;font-size:18px}.mdc-chip__text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}#wifiModal{z-index:1001}@media (max-width:480px){.mdc-chip{height:40px;padding:0 16px}.mdc-chip__text{max-width:80px}.ripple{position:absolute;background:rgba(255,255,255,.4);border-radius:50%;transform:scale(0);animation:.6s linear ripple}@keyframes ripple{to{transform:scale(4);opacity:0}}}
-/* === Dialoge: scrollbar und mobiltauglich ============================ */
-/* .modal war fixed + zentriert ohne max-height/overflow: alles, was ueber
-   den Bildschirm ragte, war unerreichbar. Jetzt scrollt der Dialog selbst,
-   der Kopf mit dem Schliessen-Knopf bleibt stehen. */
-.modal{padding:0;width:92%;max-height:90vh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
-.modal-header{position:sticky;top:0;z-index:2;background:#fff;margin:0;padding:14px 16px;border-radius:8px 8px 0 0}
-.modal-content{padding:16px}
-/* Ohne position:absolute waren top/left wirkungslos -> Label verrutscht. */
-.mdc-text-field__label{position:absolute}
-.input-container{margin:24px 0 6px}
-/* Geraetesuche liegt ueber den Einstellungen. */
-#bleModal{z-index:1001}
+/* TrailLight Pro — style.css  (Richtung A "Signalbild")
+   Ersetzt die bisherigen vier Schichten vollstaendig.
+   Keine externen Requests, keine Icon-Font, kein Build-Step. */
+
+:root{
+--ff:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--ffm:ui-monospace,"SF Mono",Consolas,monospace;
+
+--bg:#0B0D10;--surface:#14181D;--surface-2:#1C222A;--surface-3:#262E37;
+--line:#2A323C;--text:#F2F5F8;--muted:#8D97A3;--ink:#0A0C0F;
+
+/* Chrome-Farbe. Kommt in keiner Anhaengerleuchte vor -> nie mit einem
+   Lampenzustand verwechselbar. */
+--accent:#00C2FF;
+
+/* Leuchtenfarben. -c = Kern (an), -d = tiefgedimmt (Kontur, LED aus).
+   Luminanz folgt der realen Lichtstaerke: Schluss dunkler als Bremse. */
+--tail-c:#C9302A;--tail-d:#511512;
+--brake-c:#FF3B21;--brake-d:#6B1A0E;
+--turn-c:#FFA412;--turn-d:#5C3B05;
+--fog-c:#E12B2B;--fog-d:#5A1010;
+--rev-c:#E9F1FF;--rev-d:#33404F;
+
+--ok:#4ADE80;--warn:#FBBF24;--danger:#F87171;
+--ok-bg:#14301F;--warn-bg:#33260F;--danger-bg:#331A1C;
+color-scheme:dark}
+
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;
+background:var(--bg);color:var(--text);font:400 16px/1.5 var(--ff)}
+
+/* 100vh meint auf Android die Ansicht OHNE Browserleisten und bleibt starr.
+   Im Vollbild passt der Wert nicht mehr zur wirklich sichtbaren Hoehe: der
+   Koerper wird zu hoch, der Fuss rutscht unter die Kante und man muss
+   scrollen, obwohl Platz da ist.
+   dvh folgt der tatsaechlichen Hoehe (Chrome 108+); die 100vh-Zeile oben
+   bleibt als Rueckfallebene stehen. Die :fullscreen-Regeln binden den
+   Koerper zusaetzlich hart an die Hoehe des Vollbild-Elements -- dort setzt
+   der Browser html auf 100% der Bildschirmhoehe. */
+@supports (min-height:100dvh){body{min-height:100dvh}}
+html:fullscreen{height:100%}
+html:fullscreen body{min-height:100%}
+select,input,textarea,button{font-family:inherit}
+
+/* ---------- Kopf ---------- */
+header{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px;
+background:var(--surface);border-bottom:1px solid var(--line)}
+header img{height:24px;margin:0}
+header h1{margin:0;font:700 14px/1 var(--ff);letter-spacing:.14em;
+text-transform:uppercase;color:var(--muted)}
+.header-right{display:flex;align-items:center;gap:14px;margin-left:auto;
+font-variant-numeric:tabular-nums}
+
+.battery-container{display:flex;align-items:center;gap:6px;
+font:500 13px/1 var(--ffm);color:var(--text)}
+.battery-icon{width:22px;height:11px;border:1.5px solid var(--muted);
+border-radius:2px;position:relative}
+.battery-icon::before{content:"";position:absolute;right:-4px;top:2.5px;
+width:2px;height:5px;background:var(--muted);border-radius:0 1px 1px 0}
+.battery-level{position:absolute;top:1px;left:1px;bottom:1px;
+background:var(--ok);border-radius:1px}
+.battery-low .battery-level{background:var(--danger)}
+.battery-percent{color:var(--text)}
+
+.settings-btn{background:none;border:none;padding:6px;color:var(--muted);
+line-height:0;cursor:pointer;border-radius:6px}
+.settings-btn svg{width:22px;height:22px;fill:currentColor}
+.settings-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---------- Inhalt ---------- */
+.container{flex:1;display:flex;flex-direction:column;align-items:center;
+padding:14px 12px 18px;background:var(--bg)}
+
+/* ---------- Testmodus ----------
+   Eigene Klasse, NICHT .button -- sonst erbt der Testknopf die Leuchten-LED
+   und das Dreispaltenraster. Im Markup: class="button" -> class="testbtn". */
+.testbtn{--p:0%;position:relative;overflow:hidden;isolation:isolate;
+width:100%;max-width:460px;min-height:52px;margin:0 0 16px;
+background:none;color:var(--accent);border:2px solid var(--accent);
+border-radius:10px;font:700 15px/1 var(--ff);letter-spacing:.1em;
+text-transform:uppercase;cursor:pointer;
+-webkit-tap-highlight-color:transparent;user-select:none;
+touch-action:manipulation;transition:background .12s,color .12s}
+
+/* Fortschritt als Fuellung im Knopf. Im Ruhezustand ist --p:0%, die
+   Fuellung also unsichtbar -- kein Platzhalter, kein Layoutsprung.
+   Bewusst durchscheinend: eine deckende Fuellung wuerde die cyanfarbene
+   Beschriftung auf cyanem Grund verschlucken. */
+.testbtn::before{content:"";position:absolute;z-index:0;
+left:0;top:0;bottom:0;width:var(--p);
+background:rgba(0,194,255,.28);transition:width .4s linear}
+.testbtn>span{position:relative;z-index:1}
+.testbtn.running{background:rgba(0,194,255,.07)}
+.testbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------- Die Leuchten ----------
+   Eine Regel fuer alle sieben. Die Farbe kommt aus --c / --d,
+   die Leuchtenart setzt nur diese zwei Variablen. */
+.button{--c:var(--tail-c);--d:var(--tail-d);
+display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:13px;
+width:100%;max-width:460px;min-height:62px;margin:0 0 8px;padding:11px 15px;
+background:var(--surface);color:var(--text);
+border:2px solid var(--d);border-left:6px solid var(--c);border-radius:10px;
+font:600 19px/1.15 var(--ff);text-align:left;cursor:pointer;
+-webkit-tap-highlight-color:transparent;user-select:none;
+touch-action:manipulation;
+transition:background .1s,color .1s,box-shadow .12s,border-color .1s}
+
+/* LED links. Reines CSS, kein Bild, kein Zeichen. */
+.button::before{content:"";width:24px;height:24px;border-radius:50%;
+background:radial-gradient(circle at 50% 42%,var(--d) 0 40%,transparent 72%);
+box-shadow:inset 0 0 0 2px var(--d)}
+
+/* Seiten-Badge rechts: L / R / S1 / F / AR */
+.button b{font:600 13px/1 var(--ffm);letter-spacing:.08em;
+padding:4px 7px;border-radius:4px;background:rgba(255,255,255,.09);
+color:#C6D0D8}
+
+/* AN: Polaritaetsumkehr. Der eingeschaltete Button ist die einzige
+   helle Flaeche der Seite -- das ueberlebt Sonnenlicht. */
+.button.on{background:var(--c);color:var(--ink);border-color:var(--c);
+box-shadow:0 0 20px -2px var(--c),0 0 44px -8px var(--c)}
+.button.on::before{
+background:radial-gradient(circle at 50% 40%,#fff 0 32%,var(--c) 58%,rgba(255,255,255,.4) 100%);
+box-shadow:inset 0 0 0 2px rgba(0,0,0,.25),0 0 14px rgba(255,255,255,.88)}
+.button.on b{background:rgba(0,0,0,.17);color:var(--ink)}
+
+.button:active{transform:translateY(1px)}
+.button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Leuchtenart: zwei Variablen, sonst nichts. */
+.l-brake{--c:var(--brake-c);--d:var(--brake-d)}
+.l-turn{--c:var(--turn-c);--d:var(--turn-d)}
+.l-fog{--c:var(--fog-c);--d:var(--fog-d)}
+.l-rev{--c:var(--rev-c);--d:var(--rev-d)}
+
+/* Nebelschluss zusaetzlich schraffiert: als einzige Warnfunktion darf er
+   sich nicht nur im Rotton von Brems- und Schlusslicht unterscheiden. */
+.l-fog.on{background:repeating-linear-gradient(135deg,
+var(--c) 0 14px,#B31B1B 14px 28px)}
+
+/* Der Blinker blinkt hier bewusst NICHT.
+   Die Ausgaenge sind reine Relais, die Firmware erzeugt keinen Blinktakt --
+   eine blinkende Flaeche wuerde also einen Zustand behaupten, den das Geraet
+   gar nicht hat. Am Kontrollgeraet zaehlt, ob die Leitung geschaltet ist;
+   das sagt die volle Flaeche wie bei jeder anderen Leuchte auch.
+   Unterschieden wird der Blinker allein ueber sein Amber (--turn-c). */
+
+/* ---------- Fuss ---------- */
+footer{margin-top:auto;padding:9px;text-align:center;
+border-top:1px solid var(--line);color:var(--muted);
+font:400 11px/1.4 var(--ffm);font-variant-numeric:tabular-nums}
+
+/* ---------- Dialoge ---------- */
+.modal{display:none;position:fixed;top:50%;left:50%;
+transform:translate(-50%,-50%);width:92%;max-width:800px;max-height:90vh;
+overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+background:var(--surface);color:var(--text);border:1px solid var(--line);
+border-radius:10px;box-shadow:0 0 28px #000b;z-index:1000}
+#wifiModal,#bleModal{z-index:1001}
+
+.modal-header{position:sticky;top:0;z-index:2;display:flex;
+justify-content:space-between;align-items:center;gap:12px;
+padding:14px 16px;background:var(--surface);
+border-bottom:1px solid var(--line);border-radius:10px 10px 0 0}
+.modal-header h3{margin:0;font:700 15px/1 var(--ff);letter-spacing:.1em;
+text-transform:uppercase;color:var(--accent)}
+.close-btn{background:none;border:none;padding:2px 8px;font-size:24px;
+line-height:1;color:var(--muted);cursor:pointer;border-radius:6px}
+.close-btn:focus-visible{outline:2px solid var(--accent)}
+
+.modal-content{display:flex;flex-direction:column;align-items:center;
+width:100%;padding:16px;box-sizing:border-box}
+.modal-content>*{max-width:100%;box-sizing:border-box}
+
+/* ---------- Formularelemente ---------- */
+.input-container{width:90%;max-width:320px;margin:24px 0 6px}
+.mdc-text-field{position:relative;width:100%}
+.mdc-text-field__input{width:100%;padding:11px 0;border:none;
+border-bottom:2px solid var(--line);background:none;color:var(--text);
+font:400 16px/1.3 var(--ff);text-align:center}
+.mdc-text-field__input:focus{outline:none;border-bottom-color:var(--accent)}
+.mdc-text-field__label{position:absolute;top:-20px;left:50%;
+transform:translateX(-50%);padding:0 10px;white-space:nowrap;
+background:var(--surface);color:var(--muted);
+font:600 11px/1 var(--ffm);letter-spacing:.1em;text-transform:uppercase}
+
+.mdc-button{min-height:44px;padding:10px 20px;
+background:var(--surface-2);color:var(--text);
+border:1px solid var(--line);border-radius:8px;
+font:600 14px/1 var(--ff);letter-spacing:.04em;cursor:pointer;
+-webkit-tap-highlight-color:transparent;touch-action:manipulation;
+transition:background .12s}
+.mdc-button:hover{background:var(--surface-3)}
+.mdc-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mdc-button.primary{background:var(--accent);color:var(--ink);
+border-color:var(--accent)}
+.mdc-button.danger{background:var(--danger-bg);color:var(--danger);
+border-color:var(--danger)}
+
+select{min-width:0;max-width:100%;min-height:40px;padding:8px 10px;
+background:var(--surface-2);color:var(--text);
+border:1px solid var(--line);border-radius:8px;font-size:15px}
+select:focus-visible{outline:2px solid var(--accent)}
+
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+
+/* ---------- Status-Chips ---------- */
+.mdc-chip{display:inline-flex;align-items:center;gap:8px;
+min-height:34px;padding:0 14px;border-radius:17px;
+background:var(--surface-2);color:var(--text);
+font:500 13px/1 var(--ff)}
+.mdc-chip__icon{display:flex;line-height:0}
+.mdc-chip__icon svg{width:17px;height:17px;fill:none;stroke:currentColor;
+stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* min-width:0 statt fester Breite -- schneidet lange SSIDs nicht mehr ab */
+.mdc-chip__text{min-width:0;overflow:hidden;text-overflow:ellipsis;
+white-space:nowrap}
+
+/* ---------- Icon-Sprite ---------- */
+.ic{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;
+stroke-linecap:round;stroke-linejoin:round;vertical-align:-.25em}
+
+/* ---------- Schmale Geraete ---------- */
 @media (max-width:480px){
 .modal{width:94%;max-height:88vh}
 .modal-content{padding:12px}
-.input-container{margin:22px 0 4px}
-.mdc-button{width:100%;box-sizing:border-box}
-.modal-header h3{font-size:18px;margin:0}
+.mdc-button{width:100%}
+.button{font-size:18px;min-height:58px;gap:11px;padding:10px 13px}
 }
-
-/* === Dunkles Theme =================================================== */
-/* Liegt als Farbschicht ueber den Layoutregeln oben. Alles, was eine
-   Farbe setzt, wird hier neu belegt; Abstaende bleiben unveraendert.
-   Inline-Styles in main.cpp und script.js greifen auf dieselben Variablen
-   zu -- Farben stehen also nur an dieser einen Stelle.                   */
-:root{
---bg:#14161a;--surface:#1d2025;--surface-2:#262a31;--surface-3:#323841;
---text:#e7e9ec;--muted:#99a0a8;--border:#343b45;
---accent:#b794f6;--accent-2:#7c4dff;
---ok:#4ade80;--warn:#fbbf24;--danger:#f87171;
---ok-bg:#16301f;--warn-bg:#332612;--danger-bg:#331a1c;--neutral-bg:#262a31;
-color-scheme:dark}
-body{background:var(--bg);color:var(--text)}
-header{background-color:var(--surface);color:var(--text);box-shadow:0 1px 0 var(--border)}
-.container{background:var(--bg)}
-footer{background:var(--surface);color:var(--muted);box-shadow:0 -1px 0 var(--border)}
-.button{background:var(--accent-2);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.55)}
-.button.off{background:var(--surface-2);color:var(--muted);box-shadow:none}
-.button.active{border-color:var(--ok)}
-.settings-btn{color:var(--text)}
-.modal{background:var(--surface);color:var(--text);box-shadow:0 0 28px rgba(0,0,0,.75)}
-.modal-header{background:var(--surface);border-bottom:1px solid var(--border)}
-.close-btn{color:var(--muted)}
-.mdc-text-field__input{color:var(--text);border-bottom-color:var(--accent)}
-.mdc-text-field__label{color:var(--accent);background:var(--surface)}
-.mdc-button{background-color:var(--accent-2);color:#fff}
-.mdc-button:hover{background-color:var(--accent)}
-.progress-container{background:var(--surface-2);box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
-.battery-icon{border-color:var(--text)}
-.battery-icon::before{background:var(--text)}
-.battery-percent{color:var(--text)}
-.mdc-chip{background-color:var(--surface-2);color:var(--text);box-shadow:none}
-select,input,textarea,button{font-family:inherit}
-
-/* === Kein horizontaler Scroll im Dialog =============================== */
-/* Flex-Kinder haben min-width:auto und schrumpfen nicht unter ihren
-   Inhalt -- ein <select> mit langen Eintraegen sprengt damit die Zeile. */
-.modal{overflow-x:hidden}
-.modal-content{width:100%;box-sizing:border-box}
-.modal-content>*{max-width:100%;box-sizing:border-box}
-select{min-width:0;max-width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border)}

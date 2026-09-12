@@ -1,0 +1,225 @@
+/* TrailLight Pro — style.css  (Richtung A "Signalbild")
+   Ersetzt die bisherigen vier Schichten vollstaendig.
+   Keine externen Requests, keine Icon-Font, kein Build-Step. */
+
+:root{
+--ff:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--ffm:ui-monospace,"SF Mono",Consolas,monospace;
+
+--bg:#0B0D10;--surface:#14181D;--surface-2:#1C222A;--surface-3:#262E37;
+--line:#2A323C;--text:#F2F5F8;--muted:#8D97A3;--ink:#0A0C0F;
+
+/* Chrome-Farbe. Kommt in keiner Anhaengerleuchte vor -> nie mit einem
+   Lampenzustand verwechselbar. */
+--accent:#00C2FF;
+
+/* Leuchtenfarben. -c = Kern (an), -d = tiefgedimmt (Kontur, LED aus).
+   Luminanz folgt der realen Lichtstaerke: Schluss dunkler als Bremse. */
+--tail-c:#C9302A;--tail-d:#511512;
+--brake-c:#FF3B21;--brake-d:#6B1A0E;
+--turn-c:#FFA412;--turn-d:#5C3B05;
+--fog-c:#E12B2B;--fog-d:#5A1010;
+--rev-c:#E9F1FF;--rev-d:#33404F;
+
+--ok:#4ADE80;--warn:#FBBF24;--danger:#F87171;
+--ok-bg:#14301F;--warn-bg:#33260F;--danger-bg:#331A1C;
+color-scheme:dark}
+
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;
+background:var(--bg);color:var(--text);font:400 16px/1.5 var(--ff)}
+select,input,textarea,button{font-family:inherit}
+
+/* ---------- Kopf ---------- */
+header{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px;
+background:var(--surface);border-bottom:1px solid var(--line)}
+header img{height:24px;margin:0}
+header h1{margin:0;font:700 14px/1 var(--ff);letter-spacing:.14em;
+text-transform:uppercase;color:var(--muted)}
+.header-right{display:flex;align-items:center;gap:14px;margin-left:auto;
+font-variant-numeric:tabular-nums}
+
+.battery-container{display:flex;align-items:center;gap:6px;
+font:500 13px/1 var(--ffm);color:var(--text)}
+.battery-icon{width:22px;height:11px;border:1.5px solid var(--muted);
+border-radius:2px;position:relative}
+.battery-icon::before{content:"";position:absolute;right:-4px;top:2.5px;
+width:2px;height:5px;background:var(--muted);border-radius:0 1px 1px 0}
+.battery-level{position:absolute;top:1px;left:1px;bottom:1px;
+background:var(--ok);border-radius:1px}
+.battery-low .battery-level{background:var(--danger)}
+.battery-percent{color:var(--text)}
+
+.settings-btn{background:none;border:none;padding:6px;color:var(--muted);
+line-height:0;cursor:pointer;border-radius:6px}
+.settings-btn svg{width:22px;height:22px;fill:currentColor}
+.settings-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---------- Inhalt ---------- */
+.container{flex:1;display:flex;flex-direction:column;align-items:center;
+padding:14px 12px 18px;background:var(--bg)}
+
+/* ---------- Testmodus ----------
+   Eigene Klasse, NICHT .button -- sonst erbt der Testknopf die Leuchten-LED
+   und das Dreispaltenraster. Im Markup: class="button" -> class="testbtn". */
+.testbtn{width:100%;max-width:460px;min-height:52px;margin:0 0 14px;
+background:none;color:var(--accent);border:2px solid var(--accent);
+border-radius:10px;font:700 15px/1 var(--ff);letter-spacing:.1em;
+text-transform:uppercase;cursor:pointer;
+-webkit-tap-highlight-color:transparent;user-select:none;
+touch-action:manipulation;transition:background .12s,color .12s}
+.testbtn.running{background:var(--accent);color:var(--ink)}
+.testbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.progress-container{width:100%;max-width:460px;height:6px;margin:0 0 12px;
+background:var(--surface-2);border-radius:3px;overflow:hidden}
+.progress-bar{height:100%;width:100%;background:var(--accent);
+border-radius:3px;transition:width .4s linear}
+
+/* ---------- Die Leuchten ----------
+   Eine Regel fuer alle sieben. Die Farbe kommt aus --c / --d,
+   die Leuchtenart setzt nur diese zwei Variablen. */
+.button{--c:var(--tail-c);--d:var(--tail-d);
+display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:13px;
+width:100%;max-width:460px;min-height:62px;margin:0 0 8px;padding:11px 15px;
+background:var(--surface);color:var(--text);
+border:2px solid var(--d);border-left:6px solid var(--c);border-radius:10px;
+font:600 19px/1.15 var(--ff);text-align:left;cursor:pointer;
+-webkit-tap-highlight-color:transparent;user-select:none;
+touch-action:manipulation;
+transition:background .1s,color .1s,box-shadow .12s,border-color .1s}
+
+/* LED links. Reines CSS, kein Bild, kein Zeichen. */
+.button::before{content:"";width:24px;height:24px;border-radius:50%;
+background:radial-gradient(circle at 50% 42%,var(--d) 0 40%,transparent 72%);
+box-shadow:inset 0 0 0 2px var(--d)}
+
+/* Seiten-Badge rechts: L / R / S1 / F / AR */
+.button b{font:600 13px/1 var(--ffm);letter-spacing:.08em;
+padding:4px 7px;border-radius:4px;background:rgba(255,255,255,.09);
+color:#C6D0D8}
+
+/* AN: Polaritaetsumkehr. Der eingeschaltete Button ist die einzige
+   helle Flaeche der Seite -- das ueberlebt Sonnenlicht. */
+.button.on{background:var(--c);color:var(--ink);border-color:var(--c);
+box-shadow:0 0 20px -2px var(--c),0 0 44px -8px var(--c)}
+.button.on::before{
+background:radial-gradient(circle at 50% 40%,#fff 0 32%,var(--c) 58%,rgba(255,255,255,.4) 100%);
+box-shadow:inset 0 0 0 2px rgba(0,0,0,.25),0 0 14px rgba(255,255,255,.88)}
+.button.on b{background:rgba(0,0,0,.17);color:var(--ink)}
+
+.button:active{transform:translateY(1px)}
+.button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Leuchtenart: zwei Variablen, sonst nichts. */
+.l-brake{--c:var(--brake-c);--d:var(--brake-d)}
+.l-turn{--c:var(--turn-c);--d:var(--turn-d)}
+.l-fog{--c:var(--fog-c);--d:var(--fog-d)}
+.l-rev{--c:var(--rev-c);--d:var(--rev-d)}
+
+/* Nebelschluss zusaetzlich schraffiert: als einzige Warnfunktion darf er
+   sich nicht nur im Rotton von Brems- und Schlusslicht unterscheiden. */
+.l-fog.on{background:repeating-linear-gradient(135deg,
+var(--c) 0 14px,#B31B1B 14px 28px)}
+
+/* Blinker blinkt wirklich. 0,8 s = 75/min, ECE-R48 erlaubt 90+-30.
+   Flaeche, LED und Badge brauchen je eine eigene Animation -- Keyframes
+   auf dem Element erreichen ::before und die Kinder nicht. Gleiche Dauer
+   und gleicher Start halten sie synchron. */
+.l-turn.on{animation:blink .8s steps(1,end) infinite}
+@keyframes blink{50%{background:var(--surface);color:var(--text);
+box-shadow:none;border-color:var(--turn-d)}}
+
+.l-turn.on::before{animation:blinkLed .8s steps(1,end) infinite}
+@keyframes blinkLed{50%{
+background:radial-gradient(circle at 50% 42%,var(--d) 0 40%,transparent 72%);
+box-shadow:inset 0 0 0 2px var(--d)}}
+
+.l-turn.on b{animation:blinkBadge .8s steps(1,end) infinite}
+@keyframes blinkBadge{50%{background:rgba(255,255,255,.09);color:#C6D0D8}}
+
+@media (prefers-reduced-motion:reduce){
+.l-turn.on,.l-turn.on::before,.l-turn.on b{animation:none}}
+
+/* ---------- Fuss ---------- */
+footer{margin-top:auto;padding:9px;text-align:center;
+border-top:1px solid var(--line);color:var(--muted);
+font:400 11px/1.4 var(--ffm);font-variant-numeric:tabular-nums}
+
+/* ---------- Dialoge ---------- */
+.modal{display:none;position:fixed;top:50%;left:50%;
+transform:translate(-50%,-50%);width:92%;max-width:800px;max-height:90vh;
+overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+background:var(--surface);color:var(--text);border:1px solid var(--line);
+border-radius:10px;box-shadow:0 0 28px #000b;z-index:1000}
+#wifiModal,#bleModal{z-index:1001}
+
+.modal-header{position:sticky;top:0;z-index:2;display:flex;
+justify-content:space-between;align-items:center;gap:12px;
+padding:14px 16px;background:var(--surface);
+border-bottom:1px solid var(--line);border-radius:10px 10px 0 0}
+.modal-header h3{margin:0;font:700 15px/1 var(--ff);letter-spacing:.1em;
+text-transform:uppercase;color:var(--accent)}
+.close-btn{background:none;border:none;padding:2px 8px;font-size:24px;
+line-height:1;color:var(--muted);cursor:pointer;border-radius:6px}
+.close-btn:focus-visible{outline:2px solid var(--accent)}
+
+.modal-content{display:flex;flex-direction:column;align-items:center;
+width:100%;padding:16px;box-sizing:border-box}
+.modal-content>*{max-width:100%;box-sizing:border-box}
+
+/* ---------- Formularelemente ---------- */
+.input-container{width:90%;max-width:320px;margin:24px 0 6px}
+.mdc-text-field{position:relative;width:100%}
+.mdc-text-field__input{width:100%;padding:11px 0;border:none;
+border-bottom:2px solid var(--line);background:none;color:var(--text);
+font:400 16px/1.3 var(--ff);text-align:center}
+.mdc-text-field__input:focus{outline:none;border-bottom-color:var(--accent)}
+.mdc-text-field__label{position:absolute;top:-20px;left:50%;
+transform:translateX(-50%);padding:0 10px;white-space:nowrap;
+background:var(--surface);color:var(--muted);
+font:600 11px/1 var(--ffm);letter-spacing:.1em;text-transform:uppercase}
+
+.mdc-button{min-height:44px;padding:10px 20px;
+background:var(--surface-2);color:var(--text);
+border:1px solid var(--line);border-radius:8px;
+font:600 14px/1 var(--ff);letter-spacing:.04em;cursor:pointer;
+-webkit-tap-highlight-color:transparent;touch-action:manipulation;
+transition:background .12s}
+.mdc-button:hover{background:var(--surface-3)}
+.mdc-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mdc-button.primary{background:var(--accent);color:var(--ink);
+border-color:var(--accent)}
+.mdc-button.danger{background:var(--danger-bg);color:var(--danger);
+border-color:var(--danger)}
+
+select{min-width:0;max-width:100%;min-height:40px;padding:8px 10px;
+background:var(--surface-2);color:var(--text);
+border:1px solid var(--line);border-radius:8px;font-size:15px}
+select:focus-visible{outline:2px solid var(--accent)}
+
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+
+/* ---------- Status-Chips ---------- */
+.mdc-chip{display:inline-flex;align-items:center;gap:8px;
+min-height:34px;padding:0 14px;border-radius:17px;
+background:var(--surface-2);color:var(--text);
+font:500 13px/1 var(--ff)}
+.mdc-chip__icon{display:flex;line-height:0}
+.mdc-chip__icon svg{width:17px;height:17px;fill:none;stroke:currentColor;
+stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* min-width:0 statt fester Breite -- schneidet lange SSIDs nicht mehr ab */
+.mdc-chip__text{min-width:0;overflow:hidden;text-overflow:ellipsis;
+white-space:nowrap}
+
+/* ---------- Icon-Sprite ---------- */
+.ic{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;
+stroke-linecap:round;stroke-linejoin:round;vertical-align:-.25em}
+
+/* ---------- Schmale Geraete ---------- */
+@media (max-width:480px){
+.modal{width:94%;max-height:88vh}
+.modal-content{padding:12px}
+.mdc-button{width:100%}
+.button{font-size:18px;min-height:58px;gap:11px;padding:10px 13px}
+}
