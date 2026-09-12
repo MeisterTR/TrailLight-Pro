@@ -1,1 +1,62 @@
 .container,body,header{display:flex}.button,.container,.modal{padding:20px}.button,.close-btn,.mdc-button,.settings-btn{cursor:pointer}body{font-family:Roboto,sans-serif;background:#eceff1;margin:0;flex-direction:column;min-height:100vh}header{background-color:#ddd;padding:10px;align-items:center;color:#000}header img{height:50px;margin-right:10px}header h1{font-size:24px;margin:0}footer{background:#6200ee;color:#fff;text-align:center;padding:10px;font-size:14px;margin-top:auto;box-shadow:0 -2px 8px rgba(0,0,0,.2)}.container{background:#cfd8dc;flex:1;flex-direction:column;align-items:center}.button{background:#3700b3;color:#fff;border:none;border-radius:12px;margin:10px;font-size:20px;width:90%;max-width:400px;transition:background .3s,transform .2s,box-shadow .3s;box-shadow:0 4px 12px rgba(0,0,0,.3)}.button.off{background:#fff;color:#333}.button:active{transform:scale(.97)}.settings-btn{background:0 0;border:none;font-size:24px;margin-left:auto}.modal{display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:85%;max-width:800px;background:#fff;border-radius:8px;box-shadow:0 0 20px rgba(0,0,0,.3);z-index:1000}.modal-header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #ddd;padding-bottom:10px;margin-bottom:15px}.close-btn{background:0 0;border:none;font-size:24px;color:#666}.modal-content{display:flex;flex-direction:column;align-items:center;padding:20px}.input-container{width:90%;max-width:300px;margin:25px 0}.mdc-text-field{width:100%;position:relative}.mdc-text-field__input{width:100%;padding:12px 0;border:none;border-bottom:2px solid #6200ee;background-color:transparent;font-size:16px;text-align:center}.mdc-text-field__label{white-space:nowrap;transform:translateX(-50%) translateY(0);left:50%;top:-20px;color:#6200ee;font-size:14px;background:#fff;padding:0 10px}.mdc-button{background-color:#6200ee;color:#fff;border:none;padding:10px 20px;border-radius:4px;font-size:16px;transition:background .3s}.mdc-button:hover{background-color:#3700b3}.progress-container{width:90%;max-width:400px;height:24px;background:#f0f0f0;border-radius:12px;margin:20px auto;overflow:hidden;display:none;box-shadow:inset 0 1px 3px rgba(0,0,0,.2)}.progress-bar{height:100%;background:linear-gradient(to right,#4caf50,#8bc34a);width:100%;transition:width .5s linear;border-radius:12px}.button.active{position:relative;animation:1.5s infinite pulse;border:2px solid #4caf50}.button.active::after{content:"✓";position:absolute;right:15px;top:50%;transform:translateY(-50%);font-size:24px}@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}.header-right{display:flex;align-items:center;margin-left:auto}.battery-container{display:flex;align-items:center;margin-right:15px;font-size:14px}.battery-icon{width:24px;height:12px;border:1px solid #333;border-radius:2px;position:relative;margin-right:5px}.battery-icon::before{content:"";position:absolute;right:-3px;top:3px;width:2px;height:6px;background:#333;border-radius:0 1px 1px 0}.battery-level{position:absolute;top:1px;left:1px;bottom:1px;background:#4caf50;border-radius:1px}.battery-percent{color:#333}.battery-low .battery-level{background:#f44336}.mdc-chip{display:inline-flex;align-items:center;padding:0 12px;border-radius:16px;height:32px;font-size:14px;font-weight:500;box-shadow:0 2px 4px rgba(0,0,0,.1);transition:.3s cubic-bezier(.4, 0, .2, 1)}.mdc-chip__icon{margin-right:8px;margin-left:-4px;font-size:18px}.mdc-chip__text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}#wifiModal{z-index:1001}@media (max-width:480px){.mdc-chip{height:40px;padding:0 16px}.mdc-chip__text{max-width:80px}.ripple{position:absolute;background:rgba(255,255,255,.4);border-radius:50%;transform:scale(0);animation:.6s linear ripple}@keyframes ripple{to{transform:scale(4);opacity:0}}}
+/* === Dialoge: scrollbar und mobiltauglich ============================ */
+/* .modal war fixed + zentriert ohne max-height/overflow: alles, was ueber
+   den Bildschirm ragte, war unerreichbar. Jetzt scrollt der Dialog selbst,
+   der Kopf mit dem Schliessen-Knopf bleibt stehen. */
+.modal{padding:0;width:92%;max-height:90vh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.modal-header{position:sticky;top:0;z-index:2;background:#fff;margin:0;padding:14px 16px;border-radius:8px 8px 0 0}
+.modal-content{padding:16px}
+/* Ohne position:absolute waren top/left wirkungslos -> Label verrutscht. */
+.mdc-text-field__label{position:absolute}
+.input-container{margin:24px 0 6px}
+/* Geraetesuche liegt ueber den Einstellungen. */
+#bleModal{z-index:1001}
+@media (max-width:480px){
+.modal{width:94%;max-height:88vh}
+.modal-content{padding:12px}
+.input-container{margin:22px 0 4px}
+.mdc-button{width:100%;box-sizing:border-box}
+.modal-header h3{font-size:18px;margin:0}
+}
+
+/* === Dunkles Theme =================================================== */
+/* Liegt als Farbschicht ueber den Layoutregeln oben. Alles, was eine
+   Farbe setzt, wird hier neu belegt; Abstaende bleiben unveraendert.
+   Inline-Styles in main.cpp und script.js greifen auf dieselben Variablen
+   zu -- Farben stehen also nur an dieser einen Stelle.                   */
+:root{
+--bg:#14161a;--surface:#1d2025;--surface-2:#262a31;--surface-3:#323841;
+--text:#e7e9ec;--muted:#99a0a8;--border:#343b45;
+--accent:#b794f6;--accent-2:#7c4dff;
+--ok:#4ade80;--warn:#fbbf24;--danger:#f87171;
+--ok-bg:#16301f;--warn-bg:#332612;--danger-bg:#331a1c;--neutral-bg:#262a31;
+color-scheme:dark}
+body{background:var(--bg);color:var(--text)}
+header{background-color:var(--surface);color:var(--text);box-shadow:0 1px 0 var(--border)}
+.container{background:var(--bg)}
+footer{background:var(--surface);color:var(--muted);box-shadow:0 -1px 0 var(--border)}
+.button{background:var(--accent-2);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.55)}
+.button.off{background:var(--surface-2);color:var(--muted);box-shadow:none}
+.button.active{border-color:var(--ok)}
+.settings-btn{color:var(--text)}
+.modal{background:var(--surface);color:var(--text);box-shadow:0 0 28px rgba(0,0,0,.75)}
+.modal-header{background:var(--surface);border-bottom:1px solid var(--border)}
+.close-btn{color:var(--muted)}
+.mdc-text-field__input{color:var(--text);border-bottom-color:var(--accent)}
+.mdc-text-field__label{color:var(--accent);background:var(--surface)}
+.mdc-button{background-color:var(--accent-2);color:#fff}
+.mdc-button:hover{background-color:var(--accent)}
+.progress-container{background:var(--surface-2);box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
+.battery-icon{border-color:var(--text)}
+.battery-icon::before{background:var(--text)}
+.battery-percent{color:var(--text)}
+.mdc-chip{background-color:var(--surface-2);color:var(--text);box-shadow:none}
+select,input,textarea,button{font-family:inherit}
+
+/* === Kein horizontaler Scroll im Dialog =============================== */
+/* Flex-Kinder haben min-width:auto und schrumpfen nicht unter ihren
+   Inhalt -- ein <select> mit langen Eintraegen sprengt damit die Zeile. */
+.modal{overflow-x:hidden}
+.modal-content{width:100%;box-sizing:border-box}
+.modal-content>*{max-width:100%;box-sizing:border-box}
+select{min-width:0;max-width:100%;background:var(--surface-2);color:var(--text);border:1px solid var(--border)}

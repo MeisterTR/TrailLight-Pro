@@ -6,6 +6,7 @@
 #include "logo.h"
 #include "SPIFFS.h"
 #include <ESPmDNS.h>
+#include "tlp_ble.h"
 
 // ======================= EEPROM-Konfiguration =======================
 #define EEPROM_SIZE 512
@@ -14,11 +15,13 @@
 #define TEST_DURATION_ADDR 96
 #define MAGIC_ADDR 101
 #define MAGIC_VALUE 0x42
+// Ab Adresse 110 liegt die Fernbedienung (eigenes Magic, s. tlp_ble.cpp).
+#define MAX_TOTAL_POWER 60.0f
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2025.10.00960";
+const char* FW_VERSION = "2026.09.0106";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -60,6 +63,122 @@ OutputPin outputPins[] = {
 const size_t pinCount = sizeof(outputPins) / sizeof(OutputPin);
 unsigned int testDuration = 3;
 
+// ======================= Ausgänge: gemeinsame Schalt-Logik =======================
+// Webinterface und Fernbedienung gehen beide hier durch, damit die
+// Leistungsgrenze fuer beide Wege gilt.
+
+bool outputIsOn(size_t i) {
+  return digitalRead(outputPins[i].pin) == outputPins[i].activeState;
+}
+
+// Wann wurde der Ausgang eingeschaltet? Basis fuer den Lastabwurf.
+unsigned long outputOnSince[pinCount] = { 0 };
+
+void setOutput(size_t i, bool on) {
+  bool was = outputIsOn(i);
+  digitalWrite(outputPins[i].pin,
+               on ? outputPins[i].activeState : !outputPins[i].activeState);
+  if (on && !was) outputOnSince[i] = millis();
+}
+
+// Klartextliste der Lampen in einer Bitmaske.
+String namesForMask(uint8_t mask) {
+  String s;
+  for (size_t i = 0; i < pinCount; i++) {
+    if (!(mask & (1 << i))) continue;
+    if (s.length()) s += ", ";
+    s += outputPins[i].name;
+  }
+  return s;
+}
+
+// Bitmaske der aktuell eingeschalteten Ausgänge (Bit i = outputPins[i]).
+uint8_t currentStateMask() {
+  uint8_t mask = 0;
+  for (size_t i = 0; i < pinCount; i++) if (outputIsOn(i)) mask |= (1 << i);
+  return mask;
+}
+
+float powerForMask(uint8_t mask) {
+  float total = 0;
+  for (size_t i = 0; i < pinCount; i++) if (mask & (1 << i)) total += outputPins[i].wattage;
+  return total;
+}
+
+// Setzt die Ausgänge auf `target`. Reisst das die Leistungsgrenze, wird so
+// lange das am längsten brennende Licht abgeworfen, bis es wieder passt.
+// `protect` schützt die gerade angeforderten Lampen vor dem Abwurf — sonst
+// würde der Tastendruck sich selbst rückgängig machen.
+// Gibt false zurück (und schaltet nichts), wenn auch nach dem Abwurf noch
+// zu viel anliegt; `shedOut` nennt die abgeworfenen Lampen.
+bool applyStateMask(uint8_t target, float* powerOut = nullptr,
+                    uint8_t protect = 0, uint8_t* shedOut = nullptr) {
+  uint8_t shed = 0;
+  unsigned long now = millis();
+
+  while (powerForMask(target) > MAX_TOTAL_POWER) {
+    int           victim = -1;
+    unsigned long oldest = 0;
+
+    for (size_t i = 0; i < pinCount; i++) {
+      if (!(target & (1 << i))) continue;   // aus, nichts abzuwerfen
+      if (protect & (1 << i))   continue;   // gerade angefordert
+      // Vorzeichenlose Differenz, damit der millis()-Überlauf nicht stört.
+      unsigned long age = now - outputOnSince[i];
+      if (victim < 0 || age > oldest) { oldest = age; victim = (int)i; }
+    }
+    if (victim < 0) break;                  // nichts mehr abzuwerfen
+
+    target &= ~(1 << victim);
+    shed   |=  (1 << victim);
+  }
+
+  float total = powerForMask(target);
+  if (powerOut) *powerOut = total;
+  if (shedOut)  *shedOut  = shed;
+  if (total > MAX_TOTAL_POWER) return false;
+
+  for (size_t i = 0; i < pinCount; i++) setOutput(i, (target & (1 << i)) != 0);
+  return true;
+}
+
+// ======================= Fernbedienung: Aktionstabelle =======================
+// Die IDs stehen im EEPROM und im Webinterface — bestehende Einträge nicht
+// umnummerieren, nur hinten anhängen.
+enum ActionKind : uint8_t { AK_NONE = 0, AK_TOGGLE, AK_ON, AK_OFF };
+
+struct RemoteAction {
+  const char* label;
+  ActionKind  kind;
+  uint8_t     mask;   // Bitmaske über outputPins
+};
+
+#define M_SL_L   (1 << 0)   // Schlusslicht links
+#define M_SL_R   (1 << 1)   // Schlusslicht rechts
+#define M_BL_L   (1 << 2)   // Blinker links
+#define M_BL_R   (1 << 3)   // Blinker rechts
+#define M_BREMSE (1 << 4)
+#define M_NEBEL  (1 << 5)
+#define M_RUECK  (1 << 6)
+#define M_ALLE   0x7F
+
+const RemoteAction remoteActions[] = {
+  /*  0 */ { "— keine Funktion",        AK_NONE,   0 },
+  /*  1 */ { "Schlusslicht links",      AK_TOGGLE, M_SL_L },
+  /*  2 */ { "Schlusslicht rechts",     AK_TOGGLE, M_SL_R },
+  /*  3 */ { "Blinker links",           AK_TOGGLE, M_BL_L },
+  /*  4 */ { "Blinker rechts",          AK_TOGGLE, M_BL_R },
+  /*  5 */ { "Bremslicht",              AK_TOGGLE, M_BREMSE },
+  /*  6 */ { "Nebelschlussleuchte",     AK_TOGGLE, M_NEBEL },
+  /*  7 */ { "Rückfahrscheinwerfer",    AK_TOGGLE, M_RUECK },
+  /*  8 */ { "Schlusslichter umschalten", AK_TOGGLE, M_SL_L | M_SL_R },
+  /*  9 */ { "Schlusslichter ein",      AK_ON,     M_SL_L | M_SL_R },
+  /* 10 */ { "Schlusslichter aus",      AK_OFF,    M_SL_L | M_SL_R },
+  /* 11 */ { "Warnblinker",             AK_TOGGLE, M_BL_L | M_BL_R },
+  /* 12 */ { "Alles aus",               AK_OFF,    M_ALLE },
+};
+const size_t remoteActionCount = sizeof(remoteActions) / sizeof(RemoteAction);
+
 // ======================= Statusdefinitionen =======================
 enum SystemStatus {
   STATUS_BOOTING,
@@ -72,7 +191,7 @@ enum SystemStatus {
 SystemStatus currentStatus = STATUS_BOOTING;
 
 // ======================= LED: Einfarbige Status-LED auf Pin 2 =======================
-#define STATUS_LED_PIN      2
+#define STATUS_LED_PIN      2      // GPIO2
 #define LED_PWM_PERCENT     20        // 0..100
 #define LED_ON_DUTY         ((255 * LED_PWM_PERCENT) / 100)
 
@@ -148,10 +267,13 @@ void updateLedScene() {
     selectPattern(&PAT_CRIT_BATT);
   } else if (batteryPercent < 20) {
     selectPattern(&PAT_LOW_BATT);
-  } else if (WiFi.status() == WL_DISCONNECTED || WiFi.status() == WL_IDLE_STATUS) {
-    selectPattern(&PAT_CONNECTING);
+  // AP-Modus zuerst: dort ist der Stationsstatus immer WL_DISCONNECTED,
+  // sonst gewinnt unten immer das "Verbinde"-Muster und PAT_AP_MODE waere
+  // nie zu sehen.
   } else if (isAPMode) {
     selectPattern(&PAT_AP_MODE);
+  } else if (WiFi.status() == WL_DISCONNECTED || WiFi.status() == WL_IDLE_STATUS) {
+    selectPattern(&PAT_CONNECTING);
   } else if (currentStatus == STATUS_WIFI_CONNECTED) {
     selectPattern(&PAT_WIFI_OK);
   } else {
@@ -224,6 +346,60 @@ void setupPins() {
   }
 }
 
+// Letzte abgelehnte Aktion, damit ein wirkungsloser Tastendruck im
+// Webinterface nicht unerklärt bleibt.
+String remoteLastError = "";
+// Letzter Lastabwurf — Hinweis, keine Fehlermeldung.
+String remoteLastNote = "";
+
+// Wird aus TlpBle::loop() gerufen, also aus dem Arduino-loop() — nicht aus
+// dem BLE-Host-Task. Hier darf gearbeitet werden.
+void onRemoteButton(TlpButton button, uint8_t actionId) {
+  if (actionId == 0 || actionId >= remoteActionCount) return;
+  const RemoteAction& a = remoteActions[actionId];
+
+  uint8_t before = currentStateMask();
+  uint8_t target = before;
+
+  switch (a.kind) {
+    case AK_ON:     target |=  a.mask; break;
+    case AK_OFF:    target &= ~a.mask; break;
+    case AK_TOGGLE:
+      // Gruppe: irgendetwas an -> alles aus, sonst alles an.
+      if (before & a.mask) target &= ~a.mask;
+      else                 target |=  a.mask;
+      break;
+    default: return;
+  }
+
+  if (target == before) return;
+
+  float   power = 0;
+  uint8_t shed  = 0;
+  // Geschützt ist, was dieser Tastendruck gerade einschaltet.
+  uint8_t protect = (uint8_t)(target & ~before);
+
+  if (!applyStateMask(target, &power, protect, &shed)) {
+    remoteLastError = String(a.label) + ": Leistungsgrenze überschritten ("
+                    + String(power, 0) + " W von max. " + String(MAX_TOTAL_POWER, 0) + " W)";
+    remoteLastNote = "";
+    Serial.printf("[FB] %s -> %s abgelehnt, %.0f W > %.0f W\n",
+                  tlpButtonName(button), a.label, power, MAX_TOTAL_POWER);
+    return;
+  }
+
+  remoteLastError = "";
+  if (shed) {
+    remoteLastNote = namesForMask(shed) + " abgeschaltet (Leistungsgrenze)";
+    Serial.printf("[FB] %s -> %s (%.0f W), abgeworfen: %s\n",
+                  tlpButtonName(button), a.label, power, namesForMask(shed).c_str());
+  } else {
+    remoteLastNote = "";
+    Serial.printf("[FB] %s -> %s (%.0f W)\n",
+                  tlpButtonName(button), a.label, power);
+  }
+}
+
 String getBatteryStatus() {
   int rawValue = analogRead(BATTERY_PIN);
   batteryVoltage = (rawValue * 3.3) / 4095.0;
@@ -241,7 +417,8 @@ void setupAccessPoint() {
   WiFi.softAPdisconnect(true);
   delay(100);
 
-  if (!WiFi.softAP(ap_ssid, ap_password)) {
+  // Kanal 1 fest vorgeben, statt ihn dem Zufall (bzw. der Station) zu lassen.
+  if (!WiFi.softAP(ap_ssid, ap_password, 1)) {
     Serial.println("AP-Erstellung fehlgeschlagen! Neuer Versuch...");
     currentStatus = STATUS_ERROR;
     // bei sofortigem Restart ist LED-Feedback ohnehin kurz
@@ -284,7 +461,18 @@ void connectToWiFi() {
     }
   }
 
-  Serial.println("\nKeine WiFi-Verbindung - Nur AP-Modus");
+  // Station stilllegen, BEVOR der AP hochkommt.
+  // Laesst man sie laufen, probiert sie wegen setAutoReconnect(true) endlos
+  // weiter. AP und Station teilen sich aber eine Antenne und muessen auf
+  // demselben Kanal arbeiten — die staendigen Verbindungsversuche reissen
+  // den AP vom Kanal weg. softAP() meldet dann Erfolg, erreichbar ist er
+  // trotzdem nicht.
+  Serial.println("\nKeine WiFi-Verbindung - Station wird abgeschaltet");
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, false);   // STA trennen, Radio an, NVS behalten
+  WiFi.mode(WIFI_AP);              // nur AP -> fester Kanal, stabile Beacons
+  delay(100);
+
   setupAccessPoint();
 }
 
@@ -304,7 +492,7 @@ String generatePage() {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#6200EE">
+  <meta name="theme-color" content="#14161a">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/style.css">
   <script src="/script.js"></script>
@@ -330,7 +518,7 @@ String generatePage() {
 </header>
 <div id="wifiModal" class="modal">
   <div class="modal-header">
-    <h3 style="color: #6200EE;">Verfügbare WiFi-Netzwerke</h3>
+    <h3 style="color: var(--accent);">Verfügbare WiFi-Netzwerke</h3>
     <button class="close-btn" onclick="document.getElementById('wifiModal').style.display='none'">&times;</button>
   </div>
   <div class="modal-content">
@@ -342,22 +530,22 @@ String generatePage() {
 </div>
 <div id="settingsModal" class="modal">
   <div class="modal-header">
-    <h3 style="color: #6200EE;">Einstellungen</h3>
+    <h3 style="color: var(--accent);">Einstellungen</h3>
     <button class="close-btn" onclick="closeModal()">&times;</button>
   </div>
   <div class="modal-content">
     <div style="display: flex; justify-content: center; gap: 16px; margin-bottom: 24px; flex-wrap: wrap;">
       <div class="mdc-chip" style="background-color: )rawliteral";
-  html += (isAPMode ? "#FFF3E0" : "#E8F5E9");
+  html += (isAPMode ? "var(--warn-bg)" : "var(--ok-bg)");
   html += R"rawliteral(;"><div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
-  html += (isAPMode ? "#FB8C00" : "#4CAF50");
+  html += (isAPMode ? "var(--warn)" : "var(--ok)");
   html += R"rawliteral(;"><i class="material-icons">)rawliteral";
   html += (isAPMode ? "wifi_tethering" : "wifi");
   html += R"rawliteral(</i></div><div class="mdc-chip__text">)rawliteral";
   html += (isAPMode ? "AP-Modus" : "WLAN: " + saved_ssid);
   html += R"rawliteral(</div></div>
-      <div class="mdc-chip battery-chip" style="background-color: #E8F5E9;">
-        <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: #4CAF50;">
+      <div class="mdc-chip battery-chip" style="background-color: var(--ok-bg);">
+        <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: var(--ok);">
           <i class="material-icons">battery_full</i>
         </div>
         <div class="mdc-chip__text">
@@ -395,21 +583,39 @@ String generatePage() {
     <button class="mdc-button" onclick="saveAllSettings()">
       <span class="mdc-button__label">Einstellungen speichern</span>
     </button>
+    <!-- Fernbedienung: Inhalt baut script.js aus /remote/config -->
+    <div id="remoteSection" style="margin-top: 28px;"></div>
+  </div>
+</div>
+<div id="bleModal" class="modal">
+  <div class="modal-header">
+    <h3 style="color: var(--accent);">Fernbedienung suchen</h3>
+    <button class="close-btn" onclick="document.getElementById('bleModal').style.display='none'">&times;</button>
+  </div>
+  <div class="modal-content">
+    <p style="text-align:center; font-size:14px; color:var(--muted); margin-top:0;">
+      Remote in den Pairing-Modus bringen und sicherstellen, dass sie
+      <b>nicht</b> mit dem Handy verbunden ist.
+    </p>
+    <button class="mdc-button" onclick="scanBleDevices()" style="margin-bottom: 20px;">
+      <span class="mdc-button__label">Geräte suchen</span>
+    </button>
+    <div id="bleList" style="width: 100%; max-height: 300px; overflow-y: auto;"></div>
   </div>
 </div>
 <div id="warningModal" class="modal">
   <div class="modal-header">
-    <h3 style="color: #F44336;">Warnung!</h3>
+    <h3 style="color: var(--danger);">Warnung!</h3>
     <button class="close-btn" onclick="closeWarningModal()">&times;</button>
   </div>
   <div class="modal-content">
     <p id="warningMessage" style="text-align: center; font-size: 18px; margin-bottom: 20px;">
       Die maximale Leistung von 60W wurde überschritten!
     </p>
-    <p id="currentPower" style="text-align: center; font-size: 16px; color: #666;">
+    <p id="currentPower" style="text-align: center; font-size: 16px; color: var(--muted);">
       Aktuelle Leistung: <span id="powerValue">0</span>W
     </p>
-    <button class="mdc-button" style="background-color: #F44336;" onclick="closeWarningModal()">
+    <button class="mdc-button" style="background-color: var(--danger);" onclick="closeWarningModal()">
       <span class="mdc-button__label">Verstanden</span>
     </button>
   </div>
@@ -455,31 +661,24 @@ void handleToggle(AsyncWebServerRequest *request) {
     return;
   }
 
-  // Leistungsgrenze prüfen
-  float totalPower = 0;
-  for (size_t i = 0; i < pinCount; i++) {
-    if (digitalRead(outputPins[i].pin) == outputPins[i].activeState) {
-      totalPower += outputPins[i].wattage;
-    }
-  }
-  if (digitalRead(outputPins[id].pin) != outputPins[id].activeState) {
-    totalPower += outputPins[id].wattage;
-  }
+  uint8_t before  = currentStateMask();
+  uint8_t target  = before ^ (uint8_t)(1 << id);
+  uint8_t protect = (uint8_t)(target & ~before);   // was gerade angefordert wird
 
-  if (totalPower > 60.0) {
-    String jsonResponse = "{\"status\":\"error\",\"message\":\"Leistungsgrenze überschritten\",\"currentPower\":" + String(totalPower) + "}";
-    request->send(200, "application/json", jsonResponse);
+  float   totalPower = 0;
+  uint8_t shed       = 0;
+  if (!applyStateMask(target, &totalPower, protect, &shed)) {
+    request->send(200, "application/json",
+                  "{\"status\":\"error\",\"message\":\"Leistungsgrenze überschritten\",\"currentPower\":"
+                  + String(totalPower) + "}");
     return;
   }
 
-  // Schalten
-  uint8_t state = digitalRead(outputPins[id].pin);
-  uint8_t newState = (state == outputPins[id].activeState) ? !outputPins[id].activeState : outputPins[id].activeState;
-  digitalWrite(outputPins[id].pin, newState);
-
-  request->send(200, "application/json",
-                "{\"status\":\"success\",\"state\":" +
-                String(digitalRead(outputPins[id].pin) == outputPins[id].activeState ? 1 : 0) + "}");
+  String json = "{\"status\":\"success\",\"state\":";
+  json += String(outputIsOn(id) ? 1 : 0);
+  json += ",\"power\":" + String(totalPower, 0);
+  json += ",\"shed\":\"" + namesForMask(shed) + "\"}";
+  request->send(200, "application/json", json);
 }
 
 void handleBattery(AsyncWebServerRequest *request) {
@@ -496,7 +695,7 @@ void handleStatus(AsyncWebServerRequest *request) {
   String json = "[";
   for (size_t i = 0; i < pinCount; i++) {
     if (i > 0) json += ",";
-    json += String(digitalRead(outputPins[i].pin) == outputPins[i].activeState ? "1" : "0");
+    json += String(outputIsOn(i) ? "1" : "0");
   }
   json += "]";
   request->send(200, "application/json", json);
@@ -531,16 +730,26 @@ void handleSettings(AsyncWebServerRequest *request) {
   }
 }
 
+// Der Scan darf den AP nicht abschalten: das Handy haengt daran, die Antwort
+// kaeme sonst nie an. Und er darf nicht blockieren — dieser Handler laeuft im
+// AsyncTCP-Task. Also asynchron scannen und den Fortschritt abfragen lassen.
 void handleScanWifi(AsyncWebServerRequest *request) {
-  if (isAPMode) {
-    WiFi.softAPdisconnect(true);
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect();
-    delay(100);
+  int n = WiFi.scanComplete();
+
+  if (n == WIFI_SCAN_RUNNING) {
+    request->send(200, "application/json", "{\"scanning\":true,\"networks\":[]}");
+    return;
   }
 
-  int n = WiFi.scanNetworks();
-  String json = "[";
+  if (n == WIFI_SCAN_FAILED) {          // noch keiner gelaufen -> starten
+    // Zum Scannen muss die Station aktiv sein; der AP bleibt dabei stehen.
+    if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
+    WiFi.scanNetworks(true);            // true = asynchron
+    request->send(200, "application/json", "{\"scanning\":true,\"networks\":[]}");
+    return;
+  }
+
+  String json = "{\"scanning\":false,\"networks\":[";
   for (int i = 0; i < n; ++i) {
     if (i) json += ",";
     json += "{";
@@ -549,15 +758,108 @@ void handleScanWifi(AsyncWebServerRequest *request) {
     json += "\"encrypted\":" + String(WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true");
     json += "}";
   }
-  json += "]";
+  json += "]}";
 
-  if (isAPMode) {
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(ap_ssid, ap_password);
+  WiFi.scanDelete();                    // naechster Aufruf startet neu
+  request->send(200, "application/json", json);
+}
+
+// ======================= Fernbedienung: Webhandler =======================
+// Alle Handler laufen im AsyncTCP-Task und dürfen nicht blockieren. Sie
+// setzen deshalb nur Wünsche; die Arbeit macht TlpBle::loop().
+
+void handleRemoteConfig(AsyncWebServerRequest *request) {
+  String json = "{";
+  json += "\"enabled\":" + String(TlpBle::isEnabled() ? "true" : "false") + ",";
+  json += "\"mac\":\"" + TlpBle::addressString() + "\",";
+  json += "\"type\":" + String(TlpBle::addressType()) + ",";
+  json += "\"name\":\"" + TlpBle::remoteName() + "\",";
+  json += "\"status\":\"" + TlpBle::statusText() + "\",";
+  json += "\"connected\":" + String(TlpBle::isConnected() ? "true" : "false") + ",";
+  json += "\"scanning\":" + String(TlpBle::scanBusy() ? "true" : "false") + ",";
+
+  json += "\"lastButton\":\"";
+  json += (TlpBle::lastButton() == TLP_NONE ? "" : tlpButtonName(TlpBle::lastButton()));
+  json += "\",";
+  json += "\"lastAge\":" + String(TlpBle::lastButtonAge() / 1000) + ",";
+  json += "\"lastError\":\"" + remoteLastError + "\",";
+  json += "\"lastNote\":\"" + remoteLastNote + "\",";
+
+  json += "\"buttons\":[";
+  for (int b = TLP_HOCH; b <= TLP_UNTEN_RECHTS; b++) {
+    if (b > TLP_HOCH) json += ",";
+    json += "{\"name\":\"" + String(tlpButtonName((TlpButton)b)) + "\",";
+    json += "\"action\":" + String(TlpBle::mappingFor((TlpButton)b)) + "}";
   }
+  json += "],";
+
+  json += "\"actions\":[";
+  for (size_t i = 0; i < remoteActionCount; i++) {
+    if (i) json += ",";
+    json += "{\"id\":" + String(i) + ",\"label\":\"" + String(remoteActions[i].label) + "\"}";
+  }
+  json += "]}";
 
   request->send(200, "application/json", json);
-  WiFi.scanDelete();
+}
+
+void handleRemoteSave(AsyncWebServerRequest *request) {
+  bool    enabled  = request->hasParam("enabled", true) &&
+                     request->getParam("enabled", true)->value() == "1";
+  String  mac      = request->hasParam("mac", true)  ? request->getParam("mac", true)->value()  : TlpBle::addressString();
+  String  name     = request->hasParam("name", true) ? request->getParam("name", true)->value() : TlpBle::remoteName();
+  uint8_t addrType = request->hasParam("type", true)
+                     ? (uint8_t)request->getParam("type", true)->value().toInt()
+                     : TlpBle::addressType();
+
+  // Belegung als Komma-Liste, Reihenfolge wie tlpButtonName(TLP_HOCH..).
+  uint8_t mapping[TLP_BUTTON_COUNT];
+  bool haveMapping = false;
+  if (request->hasParam("map", true)) {
+    String csv = request->getParam("map", true)->value();
+    int idx = 0, from = 0;
+    while (idx < TLP_BUTTON_COUNT && from <= csv.length()) {
+      int comma = csv.indexOf(',', from);
+      String part = (comma < 0) ? csv.substring(from) : csv.substring(from, comma);
+      long v = part.toInt();
+      mapping[idx++] = (v >= 0 && v < (long)remoteActionCount) ? (uint8_t)v : 0;
+      if (comma < 0) break;
+      from = comma + 1;
+    }
+    haveMapping = (idx == TLP_BUTTON_COUNT);
+    if (!haveMapping) {
+      request->send(400, "application/json",
+                    "{\"status\":\"error\",\"message\":\"Tastenbelegung unvollständig\"}");
+      return;
+    }
+  }
+
+  TlpBle::applyConfig(enabled, mac, addrType, name, haveMapping ? mapping : nullptr);
+  request->send(200, "application/json",
+                "{\"status\":\"success\",\"message\":\"Fernbedienung gespeichert\"}");
+}
+
+void handleRemoteScan(AsyncWebServerRequest *request) {
+  if (request->method() == HTTP_POST) {
+    TlpBle::requestScan(6);
+    request->send(200, "application/json", "{\"status\":\"success\",\"scanning\":true}");
+    return;
+  }
+  String json = "{\"scanning\":" + String(TlpBle::scanBusy() ? "true" : "false") +
+                ",\"devices\":" + TlpBle::scanResultsJson() + "}";
+  request->send(200, "application/json", json);
+}
+
+void handleRemoteAction(AsyncWebServerRequest *request) {
+  String what = request->hasParam("do", true) ? request->getParam("do", true)->value() : "";
+  if      (what == "connect")    TlpBle::requestConnect();
+  else if (what == "disconnect") TlpBle::requestDisconnect();
+  else if (what == "forget")     TlpBle::requestForget();
+  else {
+    request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Unbekannte Aktion\"}");
+    return;
+  }
+  request->send(200, "application/json", "{\"status\":\"success\"}");
 }
 
 void handleCSS(AsyncWebServerRequest *request) {
@@ -603,8 +905,8 @@ void handleManifest(AsyncWebServerRequest *request) {
     "scope": "/",
     "display": "standalone",
     "orientation": "portrait",
-    "theme_color": "#6200EE",
-    "background_color": "#ECEFF1",
+    "theme_color": "#14161a",
+    "background_color": "#14161a",
     "icons": [
       { "src": "logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
       { "src": "logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
@@ -676,11 +978,18 @@ void setup() {
 
   // WLAN
   WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
+  // persistent(false): die Zugangsdaten stehen in unserem EEPROM. Mit true
+  // legt der ESP zusaetzlich eine eigene Kopie im NVS an und verbindet damit
+  // beim Boot auf eigene Faust — eine zweite Wahrheit, die bei falschen
+  // Daten ebenfalls endlos gegen das Netz laeuft und den AP stoert.
+  WiFi.persistent(false);
   connectToWiFi();
 
   // Ausgänge
   setupPins();
+
+  // Fernbedienung (BLE). Nach setupPins(), damit die erste Taste schalten kann.
+  TlpBle::begin(onRemoteButton);
 
   // mDNS
   if (!MDNS.begin(DEVICE_HOSTNAME)) {
@@ -705,6 +1014,11 @@ void setup() {
   server.on("/script.js", HTTP_GET, handleScript);
   server.on("/logo-192.png", HTTP_GET, handleLogo192);
   server.on("/logo-512.png", HTTP_GET, handleLogo512);
+  server.on("/remote/config", HTTP_GET,  handleRemoteConfig);
+  server.on("/remote/save",   HTTP_POST, handleRemoteSave);
+  server.on("/remote/scan",   HTTP_GET,  handleRemoteScan);
+  server.on("/remote/scan",   HTTP_POST, handleRemoteScan);
+  server.on("/remote/action", HTTP_POST, handleRemoteAction);
   server.begin();
 
   // initiale LED-Szene wählen
@@ -716,6 +1030,9 @@ void loop() {
   updateLedScene();
   // Blinkmuster abspielen
   runLedPattern();
+
+  // Fernbedienung: Reconnect und Tastendrücke abarbeiten
+  TlpBle::loop();
 
   // Akku alle 30 Sekunden aktualisieren
   static unsigned long lastBatteryCheck = 0;
