@@ -19,6 +19,7 @@ Kennzeichnung, links eine LED, die den Zustand auch aus dem Augenwinkel zeigt.
 
 - [Was das Gerät kann](#was-das-gerät-kann)
 - [Hardware](#hardware)
+- [Aufbau der Hardware](docs/HARDWARE.md)
 - [Schnellstart](#schnellstart)
 - [Ersteinrichtung](#ersteinrichtung)
 - [Weboberfläche](#weboberfläche)
@@ -56,6 +57,11 @@ Kennzeichnung, links eine LED, die den Zustand auch aus dem Augenwinkel zeigt.
 **Steuerung:** ESP32 (entwickelt auf `lolin32`, läuft ebenso auf `esp32dev`),
 4 MB Flash.
 
+> Wie die Platine umgebaut, der Spannungsteiler eingelötet und der Kabelbaum
+> auf die 13-polige Steckdose gelegt wird, steht Schritt für Schritt in
+> **[docs/HARDWARE.md](docs/HARDWARE.md)** — mit Fotos und den Messwerten zur
+> Kontrolle.
+
 ### Ausgänge
 
 Alle Ausgänge sind **aktiv HIGH**. Die Wattangaben dienen der
@@ -90,6 +96,11 @@ Schaltfläche: **S1** Bremsleuchte, **F** Nebelschlussleuchte,
 
 Die Akku-Kennlinie steht als `VOLTAGE_MIN` / `VOLTAGE_MAX` in
 [`src/main.cpp`](src/main.cpp) und ist auf deinen Teiler anzupassen.
+
+> ⚠️ Der verbaute Teiler (47 kΩ / 10 kΩ) hat den Faktor **5,7**, die Anzeige
+> rechnet aber mit **6** — sie liegt damit rund 5 % zu hoch. Rechnung und
+> beide Lösungswege stehen in
+> [docs/HARDWARE.md](docs/HARDWARE.md#teilerfaktor-57-gegen-6).
 
 ---
 
