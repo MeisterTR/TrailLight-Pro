@@ -1,1 +1,548 @@
-# TL1
+# TrailLight Pro
+
+Prüfgerät für Anhängerbeleuchtung auf ESP32-Basis. Sieben Relaisausgänge,
+bedienbar über eine Weboberfläche am Handy und über eine BLE-Fernbedienung.
+Mit Leistungsüberwachung, automatischem Lastabwurf und Tiefschlaf zum
+Akkuschutz.
+
+| Ruhezustand | Schlusslichter, Blinker links und Rückfahr an |
+|---|---|
+| ![Weboberfläche im Ruhezustand](docs/ui-ruhe.png) | ![Weboberfläche mit eingeschalteten Leuchten](docs/ui-aktiv.png) |
+
+Jede Leuchte in ihrer realen Lichtfarbe: eingeschaltet wird die Fläche voll
+ausgefüllt, ausgeschaltet bleibt nur die farbige Kante. Rechts die amtliche
+Kennzeichnung, links eine LED, die den Zustand auch aus dem Augenwinkel zeigt.
+
+---
+
+## Inhalt
+
+- [Was das Gerät kann](#was-das-gerät-kann)
+- [Hardware](#hardware)
+- [Schnellstart](#schnellstart)
+- [Ersteinrichtung](#ersteinrichtung)
+- [Weboberfläche](#weboberfläche)
+- [Fernbedienung](#fernbedienung)
+- [Leistungsgrenze und Lastabwurf](#leistungsgrenze-und-lastabwurf)
+- [Akkuschutz: Ruheabschaltung](#akkuschutz-ruheabschaltung)
+- [Netzwerk](#netzwerk)
+- [Status-LED](#status-led)
+- [HTTP-Schnittstelle](#http-schnittstelle)
+- [Konfigurationsspeicher](#konfigurationsspeicher)
+- [Projektaufbau](#projektaufbau)
+- [Bauen und Flashen](#bauen-und-flashen)
+- [Test ohne Hardware](#test-ohne-hardware)
+- [Fehlersuche](#fehlersuche)
+- [Bekannte Grenzen](#bekannte-grenzen)
+
+---
+
+## Was das Gerät kann
+
+| | |
+|---|---|
+| **Sieben Ausgänge** | Schlusslicht L/R, Blinker L/R, Bremslicht, Nebelschlussleuchte, Rückfahrscheinwerfer |
+| **Bedienung** | Weboberfläche (Handy, Tablet, PC) und BLE-Fernbedienung |
+| **Testlauf** | schaltet alle Leuchten nacheinander durch, Dauer einstellbar |
+| **Leistungsgrenze** | 60 W; wird sie gerissen, fällt das am längsten brennende Licht ab |
+| **Akkuschutz** | Tiefschlaf nach einstellbarer Ruhezeit (Standard 10 Minuten) |
+| **Netzwerk** | verbindet sich ins WLAN, fällt sonst auf einen eigenen Access Point zurück |
+| **Oberfläche** | dunkles Thema, jede Leuchte in ihrer realen Lichtfarbe, ohne externe Abhängigkeiten |
+
+---
+
+## Hardware
+
+**Steuerung:** ESP32 (entwickelt auf `lolin32`, läuft ebenso auf `esp32dev`),
+4 MB Flash.
+
+### Ausgänge
+
+Alle Ausgänge sind **aktiv HIGH**. Die Wattangaben dienen der
+Leistungsüberwachung und müssen zu den tatsächlich angeschlossenen Leuchten
+passen — sie stehen in `outputPins[]` in [`src/main.cpp`](src/main.cpp).
+
+| # | GPIO | Leuchte | Leistung | Kennzeichnung |
+|---|---|---|---|---|
+| 0 | 32 | Schlusslicht links | 10 W | L |
+| 1 | 33 | Schlusslicht rechts | 10 W | R |
+| 2 | 25 | Blinker links | 21 W | L |
+| 3 | 26 | Blinker rechts | 21 W | R |
+| 4 | 12 | Bremslicht | 42 W | S1 |
+| 5 | 27 | Nebelschlussleuchte | 21 W | F |
+| 6 | 14 | Rückfahrscheinwerfer | 16 W | AR |
+
+Die Kennzeichnungen sind die amtlichen Kürzel und stehen als Badge auf jeder
+Schaltfläche: **S1** Bremsleuchte, **F** Nebelschlussleuchte,
+**AR** Rückfahrscheinwerfer.
+
+> **GPIO 12 ist ein Strapping-Pin** (MTDI). Liegt er beim Einschalten auf
+> HIGH, wählt der ESP32 die falsche Flash-Spannung und bootet unter Umständen
+> nicht. Die Relaisplatine muss diesen Pin beim Start also sicher auf LOW
+> ziehen.
+
+### Weitere Anschlüsse
+
+| Funktion | GPIO | Bemerkung |
+|---|---|---|
+| Akkumessung | 34 | ADC1, 12 Bit; Anzeige rechnet `Spannung × 6` (Spannungsteiler) |
+| Status-LED | 2 | PWM, fest auf 20 % Helligkeit |
+
+Die Akku-Kennlinie steht als `VOLTAGE_MIN` / `VOLTAGE_MAX` in
+[`src/main.cpp`](src/main.cpp) und ist auf deinen Teiler anzupassen.
+
+---
+
+## Schnellstart
+
+Voraussetzung: [PlatformIO](https://platformio.org/).
+
+```bash
+git clone https://github.com/MeisterTR/TL1.git
+cd TL1
+pio run -t upload          # Firmware
+pio run -t uploadfs        # Dateisystem -- NICHT vergessen
+```
+
+> **Beides ist nötig.** Die Weboberfläche (`style.css`, `script.js`, Logos)
+> liegt im SPIFFS, nicht in der Firmware. Ohne `uploadfs` liefert das Gerät
+> eine Seite ohne Gestaltung und ohne Funktion, weil CSS und JavaScript mit
+> 404 beantwortet werden.
+
+Den seriellen Port stellst du in [`platformio.ini`](platformio.ini) ein oder
+gibst ihn mit `--upload-port COM7` direkt an.
+
+---
+
+## Ersteinrichtung
+
+1. **Gerät einschalten.** Ohne gespeicherte WLAN-Daten startet es einen
+   eigenen Access Point.
+
+   | | |
+   |---|---|
+   | SSID | `TrailLightPro` |
+   | Passwort | `12345678` |
+   | Adresse | `http://192.168.4.1` |
+
+2. **Verbinden und Oberfläche öffnen.** Im AP-Betrieb gibt es keine
+   Internetverbindung — das ist normal, die Seite kommt vom Gerät selbst.
+
+3. **WLAN eintragen** über ⚙️ → *WiFi-Netzwerke suchen* → Netz auswählen →
+   Passwort eingeben → *Einstellungen speichern*. Das Gerät startet neu und
+   ist danach unter `http://traillightpro.local` erreichbar.
+
+4. **Fernbedienung koppeln**, siehe [unten](#fernbedienung).
+
+Schlägt die WLAN-Anmeldung fehl, geht das Gerät nach zehn Sekunden dauerhaft
+in den AP-Betrieb zurück — du kommst also immer wieder an die Einstellungen.
+
+---
+
+## Weboberfläche
+
+Eine einzelne Seite, ausgelegt auf Bedienung mit dem Daumen bei Tageslicht.
+
+- **Jede Leuchte in ihrer Lichtfarbe.** Eingeschaltet wird die Fläche voll
+  ausgefüllt und bekommt einen Leuchtkranz; der Ruhezustand ist dunkel. Das
+  Bremslicht ist heller als das Schlusslicht, die Nebelschlussleuchte
+  zusätzlich schraffiert, damit sie sich nicht allein über den Rotton von den
+  anderen roten Leuchten unterscheidet.
+- **Der Blinker blinkt bewusst nicht.** Die Ausgänge sind reine Relais, die
+  Firmware erzeugt keinen Blinktakt. Eine blinkende Fläche würde einen
+  Zustand behaupten, den das Gerät nicht hat.
+- **Testlauf** schaltet alle sieben nacheinander durch. Der Fortschritt läuft
+  als Füllung im Knopf selbst, der währenddessen zum Stopp-Knopf wird.
+- **Vollbild.** Das Symbol links vom Zahnrad blendet die Adresszeile aus. Der
+  Wunsch wird gemerkt: beim nächsten Start genügt ein Tipp irgendwo auf der
+  Seite. *(Warum kein „richtiges" PWA-Vollbild: siehe
+  [Bekannte Grenzen](#bekannte-grenzen).)*
+- **Der Zustand wird alle drei Sekunden nachgezogen**, damit Schaltvorgänge
+  der Fernbedienung auch am Handy sichtbar werden.
+
+Die Oberfläche lädt **nichts aus dem Internet** — keine Schriftart, kein
+Icon-Paket, kein Framework. Sinnvoll für ein Gerät, das meistens ohne
+Internetverbindung betrieben wird.
+
+---
+
+## Fernbedienung
+
+Unterstützt wird eine BLE-Fernbedienung, die sich als **HID-Maus** meldet
+(getestet mit `BLE-M3`). Sie sendet keine Tastencodes, sondern relative
+Mausbewegung — die Richtung steckt im Vorzeichen der Achsen.
+
+### Koppeln
+
+⚙️ → Abschnitt *Fernbedienung* → **Suchen**. Die Remote muss dabei wach, im
+Pairing-Modus und **nicht mit einem Handy verbunden** sein. Gerät auswählen,
+Häkchen bei *Fernbedienung aktiv*, dann **Fernbedienung speichern**.
+
+Danach verbindet sich das Gerät selbstständig und nach jedem Neustart wieder.
+Adresse, Belegung und Kopplung überstehen Stromausfall und Firmware-Update.
+
+### Tastenbelegung
+
+Jede der sieben Tasten ist frei belegbar. Voreinstellung:
+
+| Taste | Aktion |
+|---|---|
+| hoch | Schlusslichter ein |
+| unten | Schlusslichter aus |
+| links | Blinker links |
+| rechts | Blinker rechts |
+| Mitte | Bremslicht |
+| untere Taste links | Nebelschlussleuchte |
+| untere Taste rechts | Rückfahrscheinwerfer |
+
+Zur Auswahl stehen 13 Aktionen: jede Leuchte einzeln umschalten,
+*Schlusslichter* als Paar (umschalten / ein / aus), *Warnblinker*,
+*Alles aus* und *keine Funktion*.
+
+> Die Aktions-IDs stehen im EEPROM. Beim Erweitern der Tabelle
+> `remoteActions[]` also **hinten anhängen und nichts umnummerieren**, sonst
+> ändert sich die Belegung gespeicherter Geräte.
+
+### Wie die Erkennung arbeitet
+
+Ein Tastendruck ist kein einzelner Report, sondern ein Block aus rund einem
+Dutzend: Maustaste 1 zieht an, dreimal folgt Bewegung, dann lässt sie los.
+Die Zustandsmaschine in [`include/tlp_remote.h`](include/tlp_remote.h)
+sammelt den Block und liefert die Taste, sobald er vollständig ist.
+
+Zwei Eigenheiten dieser Remote sind darin abgebildet:
+
+- **Das Steuerkreuz ist gespiegelt.** „hoch" sendet Y = +80, in
+  HID-Mauskoordinaten also nach unten. Beide Achsen werden invertiert.
+- **Mitte und untere linke Taste sind auf ihrem eigenen Kanal nicht
+  unterscheidbar** — beide senden denselben kurzen Klick. Der Unterschied
+  steckt im Bewegungs-Frame unmittelbar davor (`AA 70 F8` für die untere
+  linke).
+
+Die Datei ist bewusst frei von BLE und Hardware und damit ohne Gerät testbar,
+siehe [Test ohne Hardware](#test-ohne-hardware).
+
+---
+
+## Leistungsgrenze und Lastabwurf
+
+Die Summe aller eingeschalteten Leuchten ist auf **60 W** begrenzt
+(`MAX_TOTAL_POWER`). Würde ein Schaltvorgang die Grenze reißen, wird er nicht
+abgelehnt — stattdessen **fällt das am längsten brennende Licht ab**, so oft,
+bis es wieder passt. Die gerade angeforderte Leuchte ist davon ausgenommen,
+sonst würde der Tastendruck sich selbst rückgängig machen.
+
+Beispiel: Bremslicht (42 W) brennt, die Schlusslichter (2 × 10 W) kommen
+dazu. 62 W wären zu viel, also fällt das Bremslicht ab — übrig bleiben 20 W.
+
+Weboberfläche und Fernbedienung gehen durch dieselbe Funktion
+(`applyStateMask()`), die Grenze gilt also für beide Wege gleichermaßen. Im
+Webinterface wird der Abwurf eingeblendet, im Serial-Log protokolliert.
+
+> Praktische Folge: **Bremslicht und Nebelschlussleuchte können nie
+> gleichzeitig an sein** (42 + 21 = 63 W). Passt das nicht zu deiner
+> Stromversorgung, ist `MAX_TOTAL_POWER` der Stellhebel.
+
+---
+
+## Akkuschutz: Ruheabschaltung
+
+Das Gerät hat einen externen Ein/Aus-Schalter. Wird das Ausschalten
+vergessen, sind die Lampen zwar längst aus — der ESP32 selbst zieht mit WLAN
+und BLE aber weiter rund 0,4–0,8 W. Über ein Wochenende reicht das, um einen
+Akku zu leeren.
+
+Deshalb geht das Gerät nach einer einstellbaren Ruhezeit in den **Tiefschlaf**
+(`esp_deep_sleep_start()`).
+
+| | |
+|---|---|
+| Standard | 10 Minuten |
+| Einstellbar | 0–120 Minuten, `0` = nie |
+| Wo | ⚙️ → *Ruhe-Abschaltung (Min., 0 = nie)* |
+
+**Geweckt wird über den externen Schalter** — aus und wieder ein. Eine
+Weckquelle ist bewusst nicht gesetzt.
+
+Gemessen wird ab der letzten **bewussten Handlung**: Schalten im
+Webinterface, Tastendruck auf der Fernbedienung, Testlauf oder Speichern. Das
+Statuspolling einer offenen Seite zählt absichtlich nicht mit — sonst hielte
+ein vergessenes Handy in der Hosentasche das Gerät endlos wach.
+
+Vor dem Einschlafen fallen alle Ausgänge ab und ihre Pegel werden per
+`gpio_hold_en()` festgehalten. Ohne das gingen die Pins hochohmig, und bei
+aktiv-HIGH-Relais entschiede die Beschaltung der Platine, ob eine Lampe
+anzieht — ein schlafendes Gerät mit brennendem Bremslicht wäre das Gegenteil
+von Akkuschutz. Drei kurze Blinkzeichen der Status-LED zeigen den Übergang an.
+
+---
+
+## Netzwerk
+
+Beim Start versucht das Gerät zehn Sekunden lang, sich mit den gespeicherten
+Zugangsdaten zu verbinden.
+
+**Klappt es:** Station aktiv, erreichbar unter `http://traillightpro.local`
+(mDNS) oder der vom Router vergebenen Adresse.
+
+**Klappt es nicht:** Die Station wird **abgeschaltet** und das Gerät geht in
+den reinen AP-Betrieb auf Kanal 1.
+
+Dass die Station dabei wirklich stillgelegt wird, ist kein Detail: ESP32 hat
+nur eine Antenne, SoftAP und Station müssen denselben Kanal benutzen. Liefe
+die Station mit Auto-Reconnect weiter, hüpfte sie über alle Kanäle und risse
+den AP mit — `softAP()` meldet dann Erfolg, erreichbar ist aber nichts.
+
+Aus demselben Grund liegen die Zugangsdaten **nur** im EEPROM dieses
+Projekts; `WiFi.persistent(false)` verhindert, dass der ESP32 eine zweite
+Kopie im NVS anlegt und damit auf eigene Faust gegen ein falsches Netz läuft.
+
+Der WLAN-Scan läuft asynchron **bei stehendem AP**. Würde er den AP
+abschalten, verlöre das anfragende Handy genau die Verbindung, über die es
+die Antwort erwartet.
+
+---
+
+## Status-LED
+
+GPIO 2, Muster nach Priorität:
+
+| Muster | Bedeutung |
+|---|---|
+| 1 s an / 1 s aus | Fehler |
+| schnell (150 ms) | Akku unter 10 % |
+| lang–kurz | Akku unter 20 % |
+| Doppelpuls | AP-Modus |
+| mittelschnell | verbindet sich |
+| kurzer Ping alle 2 s | WLAN verbunden |
+| langsam | Startvorgang |
+| 3 × kurz, dann aus | geht in den Tiefschlaf |
+
+---
+
+## HTTP-Schnittstelle
+
+Alle Antworten sind JSON, sofern nicht anders vermerkt.
+
+### Schalten und Zustand
+
+| Methode | Pfad | Beschreibung |
+|---|---|---|
+| `GET` | `/` | Weboberfläche (HTML) |
+| `GET` | `/toggle?pin=N[&state=0\|1]` | Ausgang schalten. Ohne `state` wird umgeschaltet |
+| `GET` | `/status` | Array mit sieben Werten, `1` = an |
+| `GET` | `/battery` | `{"percent":…,"voltage":…,"mode":"ap"\|"wifi"}` |
+
+Antwort von `/toggle`:
+
+```json
+{ "status": "success", "state": 1, "power": 52, "shed": "Bremslicht" }
+```
+
+`shed` nennt die Leuchten, die dem Lastabwurf zum Opfer fielen — leer, wenn
+keine. Passt der Wunsch auch nach dem Abwurf nicht:
+
+```json
+{ "status": "error", "message": "Leistungsgrenze überschritten", "currentPower": 84 }
+```
+
+### Einstellungen
+
+| Methode | Pfad | Felder |
+|---|---|---|
+| `POST` | `/saveall` | `duration`, `shutoff` *(optional)*, `ssid`, `password` |
+| `GET` | `/scanwifi` | startet asynchronen Scan bzw. liefert das Ergebnis |
+
+`/scanwifi` antwortet mit `{"scanning":true,"networks":[]}`, solange gesucht
+wird, danach mit der Liste. Der Aufrufer fragt also wiederholt ab.
+
+Ändern sich die WLAN-Daten, startet das Gerät nach dem Speichern neu
+(`"restart": true`).
+
+### Fernbedienung
+
+| Methode | Pfad | Beschreibung |
+|---|---|---|
+| `GET` | `/remote/config` | Zustand, Gerät, Tasten, verfügbare Aktionen |
+| `POST` | `/remote/save` | `enabled`, `mac`, `type`, `name`, `map` (7 IDs, kommagetrennt) |
+| `POST` | `/remote/scan` | Suche starten |
+| `GET` | `/remote/scan` | `{"scanning":…,"devices":[…]}` |
+| `POST` | `/remote/action` | `do=connect\|disconnect\|forget` |
+
+`/remote/config` liefert unter anderem `status`, `connected`, `lastButton`,
+`lastAge`, `lastNote` sowie die Listen `buttons` und `actions` — die
+Oberfläche baut den Einstellungsbereich vollständig daraus, damit die
+Tastentabelle nicht doppelt gepflegt werden muss.
+
+### Statische Dateien
+
+`/style.css`, `/script.js`, `/logo-192.png`, `/logo-512.png` aus dem SPIFFS,
+dazu `/manifest.json` und `/sw.js` aus der Firmware.
+
+---
+
+## Konfigurationsspeicher
+
+EEPROM-Emulation, 512 Byte.
+
+| Adresse | Inhalt |
+|---|---|
+| 0–31 | WLAN-SSID |
+| 32–95 | WLAN-Passwort |
+| 96 | Testdauer in Sekunden (1–10) |
+| 97 | Ruhezeit bis Tiefschlaf in Minuten (0–120) |
+| 101 | Magic `0x42` — Erstinitialisierung |
+| 110 | Magic `0x57` — Fernbedienung |
+| 111–113 | aktiv, Gerät gesetzt, Adresstyp |
+| 114–119 | MAC der Fernbedienung |
+| 120–126 | Tastenbelegung, sieben Aktions-IDs |
+| 128–151 | Gerätename |
+
+Der Bereich der Fernbedienung hat ein eigenes Magic und initialisiert sich
+selbst — Bestandsgeräte brauchen keine Migration. Dasselbe gilt für die
+Ruhezeit: ein unbeschriebenes `0xFF` wird als Standard gelesen, während `0`
+eine gültige Wahl bleibt und „nie" bedeutet.
+
+Die BLE-Kopplung selbst legt NimBLE im NVS ab, unabhängig davon. Ein
+Firmware-Update löscht beides nicht — nur ein `esptool erase_flash` räumt auf.
+
+---
+
+## Projektaufbau
+
+```
+src/main.cpp            Ausgänge, Leistungslogik, Webserver, WLAN, LED, Tiefschlaf
+src/tlp_ble.cpp         BLE: Scan, Verbindung, Bonding, Reconnect, Belegung
+include/tlp_ble.h       Schnittstelle dazu
+include/tlp_remote.h    Tastenerkennung -- reine Logik, ohne BLE und Hardware
+data/                   Weboberfläche im SPIFFS (CSS, JavaScript, Logos)
+test/test_decoder/      Host-Test der Tastenerkennung
+UMBAU-VISU-A.md         Arbeitsanleitung zum Umbau der Oberfläche
+```
+
+Die Aufteilung folgt einer Regel: **der NimBLE-Host-Task macht nichts
+Langsames.** Der Notify-Callback legt die erkannte Taste nur in eine
+Ringpuffer-Queue; verbinden, abonnieren und die Queue leeren geschieht im
+Arduino-`loop()`. Die Webhandler laufen im AsyncTCP-Task und setzen
+ausschließlich Wünsche — sie blockieren nie.
+
+---
+
+## Bauen und Flashen
+
+```bash
+pio run                       # bauen
+pio run -t upload             # Firmware
+pio run -t uploadfs           # Dateisystem
+pio device monitor            # Log, 115200 Baud
+```
+
+### Warum die Versionen festgenagelt sind
+
+```ini
+platform = espressif32@6.9.0        ; Arduino-ESP32 2.0.17 / IDF 4.4
+board_build.partitions = huge_app.csv
+lib_deps =
+    esp32async/AsyncTCP@^3.4.1
+    esphome/ESPAsyncWebServer-esphome@^3.3.0
+    h2zero/NimBLE-Arduino@^1.4.2
+```
+
+- **`espressif32@6.9.0`** passt zu NimBLE-Arduino 1.4.x. Ab espressif32 7
+  (Arduino 3.x) braucht es NimBLE 2.x, und dort hat sich die API geändert
+  (`NimBLEScanCallbacks`, `onDisconnect(reason)`, …). Der Code hier passt
+  nicht auf 2.x.
+- **`huge_app.csv`** ist nötig, weil NimBLE zusammen mit WLAN und
+  AsyncWebServer die Standard-Partition sprengt. Die Tabelle verschiebt
+  SPIFFS von `0x290000` nach `0x310000` — nach dem Wechsel **muss** einmal
+  `uploadfs` laufen, sonst ist das Dateisystem leer. Der NVS-Bereich bleibt
+  an derselben Stelle, WLAN-Daten und BLE-Kopplung überleben also.
+
+### Kommt das Board nicht in den Bootloader
+
+Manche Platinen (etwa mit externem FTDI ohne Reset-Beschaltung) lassen sich
+nicht automatisch umschalten. Dann bei `Connecting......` die **BOOT-Taste
+halten**, kurz **EN/RST** antippen, BOOT loslassen.
+
+---
+
+## Test ohne Hardware
+
+Die Tastenerkennung ist bewusst von BLE getrennt und lässt sich auf dem PC
+prüfen:
+
+```bash
+pio test -e native
+```
+
+Der Test in [`test/test_decoder/`](test/test_decoder/) spielt die gemessenen
+Byte-Folgen aller sieben Tasten durch, prüft die 12-Bit-Entpackung gegen die
+dokumentierten Werte und stellt sicher, dass 200 Leerlauf-Frames keine Taste
+auslösen. Er braucht ein `g++` auf dem Rechner; die Firmware baut auch ohne.
+
+---
+
+## Fehlersuche
+
+**Die Seite kommt ohne Gestaltung, nichts ist klickbar.**
+Das Dateisystem fehlt. `pio run -t uploadfs` nachholen. Tritt typischerweise
+nach einem Wechsel der Partitionstabelle auf.
+
+**Das Gerät meldet AP-Modus, es ist aber kein Netz zu sehen.**
+Mit aktueller Firmware behoben. Ältere Stände ließen die Station mit
+Auto-Reconnect weiterlaufen, was den AP vom Kanal riss.
+
+**Die Fernbedienung verbindet sich nicht.**
+Der Log nennt den Grund. `rc=13` ist `BLE_HS_ETIMEOUT` — die Remote schläft
+und wirbt nicht; eine Taste drücken. Der Wiederholabstand wächst dabei von
+5 auf 20 Sekunden, damit ein schlafendes Gerät nicht dauernd den `loop()`
+blockiert. Hilft das nicht: *Kopplung löschen*, Remote in den Pairing-Modus,
+neu suchen. **Sie darf nicht mit einem Handy verbunden sein.**
+
+**Kein HID-Service gefunden.**
+Dann nutzt das Gerät BT Classic HID statt BLE. Damit kann diese Firmware
+nicht umgehen.
+
+**Serieller Port lässt sich nicht öffnen („Zugriff verweigert").**
+Ein anderes Programm hält ihn — meist ein offener Monitor in der IDE.
+
+**Die Akkuanzeige steht auf 0 %.**
+Auf einem nackten Entwicklungsboard hängt kein Spannungsteiler an GPIO 34,
+der Wert ist dann bedeutungslos.
+
+---
+
+## Bekannte Grenzen
+
+- **Kein PWA-Vollbild.** Die Installation als App verlangt einen sicheren
+  Kontext; `http://traillightpro.local` ist keiner. Deshalb der Vollbild-Knopf
+  über die Fullscreen-API. Wer es dauerhaft will: in Chrome unter
+  `chrome://flags` → *Insecure origins treated as secure* die Herkünfte
+  `http://traillightpro.local` und `http://192.168.4.1` eintragen — beide,
+  denn AP- und WLAN-Betrieb sind verschiedene Herkünfte. Auf iOS genügt
+  „Zum Home-Bildschirm".
+- **Der Service Worker registriert sich aus demselben Grund nicht.**
+- **Das WLAN-Passwort steht im ausgelieferten HTML** und ist über „Quelltext
+  anzeigen" lesbar.
+- **Kein Blinktakt.** Die Ausgänge sind reine Relais; ein echter Blinkgeber
+  müsste in der Firmware entstehen.
+- **Der Lastabwurf arbeitet pro Ausgang.** Fällt eines von zwei
+  Schlusslichtern ab, bleibt das andere an. Für ein Prüfgerät hinnehmbar, am
+  Fahrzeug wäre es ein Mangel.
+- **Nach fehlgeschlagener WLAN-Anmeldung bleibt es im AP-Modus**, bis neu
+  gestartet oder neue Zugangsdaten gespeichert werden. Ein zyklischer
+  Wiederholversuch würde den AP stören — und der ist in dem Moment die
+  einzige Zugangsmöglichkeit.
+
+---
+
+## Lizenz
+
+[MIT](LICENSE) — © 2026 MeisterTR
+
+Nutzung, Änderung und Weitergabe sind frei, solange der Lizenzhinweis
+erhalten bleibt. Die Software wird **ohne jede Gewährleistung** bereitgestellt.
+
+> Das ist ein Prüfgerät, keine zugelassene Fahrzeugkomponente. Wer die
+> Schaltlogik an einem Fahrzeug im öffentlichen Verkehr einsetzt, ist selbst
+> für die Einhaltung der geltenden Vorschriften verantwortlich.
