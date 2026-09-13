@@ -28,7 +28,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip
+          # Kein 'cache: pip' -- das erwartet eine requirements.txt oder
+          # pyproject.toml im Repo und bricht sonst ab. Gecacht wird ohnehin
+          # das Teure: die PlatformIO-Toolchain im Schritt darunter.
 
       - name: PlatformIO-Pakete aus dem Cache
         uses: actions/cache@v4
