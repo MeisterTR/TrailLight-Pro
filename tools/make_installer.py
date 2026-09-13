@@ -168,6 +168,7 @@ def main():
 
     manifest_parts = []
     seen_fs = False
+    sizes = {"firmware": 0, "total": 0}
     for path, offset, required in parts:
         if not path or not os.path.isfile(path):
             if required:
@@ -179,6 +180,9 @@ def main():
             seen_fs = True
         shutil.copy2(path, target)
         size = os.path.getsize(path)
+        sizes["total"] += size
+        if os.path.basename(path) == "firmware.bin":
+            sizes["firmware"] = size
         manifest_parts.append({"path": os.path.basename(path), "offset": offset})
         print(f"  + {os.path.basename(path):<16} {size:>9,} B  @ 0x{offset:X}")
 
@@ -213,8 +217,24 @@ def main():
          if os.path.isdir(os.path.join(args.repo, d))
          and os.path.isfile(os.path.join(args.repo, d, "manifest.json"))),
         reverse=True)
-    with open(os.path.join(args.repo, "versions.json"), "w", encoding="utf-8") as fh:
-        json.dump({"latest": version, "versions": versions}, fh, indent=2)
+
+    # Dateigrößen hier festhalten: Auf GitHub Pages sind die .bin gzip-
+    # komprimiert, ein HEAD-Request im Browser liefert also die komprimierte
+    # Größe und damit einen zu kleinen Wert.
+    index_path = os.path.join(args.repo, "versions.json")
+    info = {}
+    if os.path.isfile(index_path):
+        try:
+            with open(index_path, encoding="utf-8") as fh:
+                info = json.load(fh).get("info", {})
+        except (ValueError, OSError):
+            info = {}
+    info[version] = sizes
+    info = {v: info[v] for v in versions if v in info}
+
+    with open(index_path, "w", encoding="utf-8") as fh:
+        json.dump({"latest": version, "versions": versions, "info": info},
+                  fh, indent=2)
 
     print(f"\nVersion {version} bereitgestellt, {len(versions)} insgesamt.")
 
