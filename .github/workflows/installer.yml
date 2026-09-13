@@ -50,11 +50,16 @@ jobs:
         run: pio run -e lolin32 -t buildfs
 
       - name: Installer-Repo auschecken
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.INSTALLER_REPO }}
-          token: ${{ secrets.INSTALLER_TOKEN }}
-          path: installer-repo
+        # Klappt auch beim allerersten Lauf, wenn das Zielrepo noch völlig
+        # leer ist und keinen Branch hat -- actions/checkout bricht dort ab.
+        run: |
+          URL="https://x-access-token:${{ secrets.INSTALLER_TOKEN }}@github.com/${{ env.INSTALLER_REPO }}.git"
+          if ! git clone "$URL" installer-repo; then
+            echo "Klonen fehlgeschlagen, initialisiere leeres Repo."
+            mkdir -p installer-repo
+            git -C installer-repo init -b main
+            git -C installer-repo remote add origin "$URL"
+          fi
 
       - name: Version einsortieren
         run: |
@@ -75,7 +80,9 @@ jobs:
             echo "Keine Änderungen — diese Version liegt bereits vor."
           else
             git commit -m "TrailLight Pro ${{ github.event.release.tag_name || 'manueller Lauf' }}"
-            git push
+            # HEAD:main statt nur 'git push': funktioniert auch dann, wenn im
+            # Zielrepo noch kein Branch existiert und kein Upstream gesetzt ist.
+            git push origin HEAD:main
           fi
 
       - name: Binaries an das Release hängen

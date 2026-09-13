@@ -46,7 +46,17 @@ Token kopieren, dann **in diesem Repo** unter Settings → Secrets and variables
 - Name: `INSTALLER_TOKEN`
 - Wert: das Token
 
-### 3 · Pages aktivieren
+### 3 · Ersten Lauf auslösen
+
+In diesem Repo → Actions → *Installer veröffentlichen* → **Run workflow**.
+Das baut einmal ohne Release und füllt das Installer-Repo.
+
+> **Diese Reihenfolge ist wichtig.** Ein frisch angelegtes, leeres Repo hat
+> noch keinen einzigen Branch — und ohne Branch bietet Pages nichts zur
+> Auswahl an. Erst der Lauf erzeugt `main`, danach lässt sich Pages
+> einschalten.
+
+### 4 · Pages aktivieren
 
 Im Repo `TL1-installer` → Settings → Pages:
 
@@ -58,11 +68,6 @@ Die Seite liegt danach unter `https://meistertr.github.io/TL1-installer/`.
 > Pages braucht ein paar Minuten bis zum ersten Deploy. HTTPS ist Pflicht,
 > weil Browser den seriellen Zugriff sonst verweigern — Pages liefert das
 > automatisch.
-
-### 4 · Ersten Lauf auslösen
-
-In diesem Repo → Actions → *Installer veröffentlichen* → **Run workflow**.
-Das baut einmal ohne Release und füllt das Installer-Repo.
 
 ---
 
