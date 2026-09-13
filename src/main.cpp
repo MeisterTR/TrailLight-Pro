@@ -24,7 +24,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0212";
+const char* FW_VERSION = "2026.09.0215";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
