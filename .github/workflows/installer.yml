@@ -70,7 +70,12 @@ jobs:
             --tag "${{ github.event.release.tag_name }}"
 
       - name: Installer-Seite mitliefern
-        run: cp installer-page/index.html installer-repo/index.html
+        # CNAME hält die eigene Domain fest. GitHub legt die Datei beim Setzen
+        # der Custom Domain selbst an -- versioniert überlebt sie aber auch
+        # ein neu aufgesetztes Zielrepo.
+        run: |
+          cp installer-page/index.html installer-repo/index.html
+          cp installer-page/CNAME      installer-repo/CNAME
 
       - name: Ins Installer-Repo pushen
         working-directory: installer-repo
@@ -110,5 +115,5 @@ jobs:
               printf "| %s | %s |\n" "$(basename $f)" "$(numfmt --to=iec-i --suffix=B $(stat -c%s $f))"
             done
             echo ""
-            echo "Flashen: https://meistertr.github.io/TL1-installer/"
+            echo "Flashen: https://tlp.i-rensen.de/"
           } >> "$GITHUB_STEP_SUMMARY"

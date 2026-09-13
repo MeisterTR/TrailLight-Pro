@@ -63,7 +63,7 @@ Im Repo `TL1-installer` → Settings → Pages:
 - Source: *Deploy from a branch*
 - Branch: `main`, Ordner `/ (root)`
 
-Die Seite liegt danach unter `https://meistertr.github.io/TL1-installer/`.
+Die Seite liegt danach unter `https://tlp.i-rensen.de/`.
 
 > Pages braucht ein paar Minuten bis zum ersten Deploy. HTTPS ist Pflicht,
 > weil Browser den seriellen Zugriff sonst verweigern — Pages liefert das
