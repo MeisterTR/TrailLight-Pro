@@ -1,0 +1,105 @@
+name: Installer veröffentlichen
+
+# Bei jedem veröffentlichten Release baut dieser Workflow Firmware und
+# Dateisystem, legt sie als neue Version im öffentlichen Repo TL1-installer
+# ab und hängt sie zusätzlich als Release-Assets an.
+#
+# Einmalige Einrichtung siehe INSTALLER-SETUP.md.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+env:
+  INSTALLER_REPO: MeisterTR/TL1-installer
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # für das Anhängen der Release-Assets
+
+    steps:
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+
+      - name: Python bereitstellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: PlatformIO-Pakete aus dem Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: PlatformIO installieren
+        run: pip install --upgrade platformio
+
+      - name: Firmware bauen
+        run: pio run -e lolin32
+
+      - name: Dateisystem bauen
+        run: pio run -e lolin32 -t buildfs
+
+      - name: Installer-Repo auschecken
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.INSTALLER_REPO }}
+          token: ${{ secrets.INSTALLER_TOKEN }}
+          path: installer-repo
+
+      - name: Version einsortieren
+        run: |
+          python tools/make_installer.py \
+            --repo installer-repo \
+            --tag "${{ github.event.release.tag_name }}"
+
+      - name: Installer-Seite mitliefern
+        run: cp installer-page/index.html installer-repo/index.html
+
+      - name: Ins Installer-Repo pushen
+        working-directory: installer-repo
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Keine Änderungen — diese Version liegt bereits vor."
+          else
+            git commit -m "TrailLight Pro ${{ github.event.release.tag_name || 'manueller Lauf' }}"
+            git push
+          fi
+
+      - name: Binaries an das Release hängen
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            .pio/build/lolin32/firmware.bin \
+            .pio/build/lolin32/spiffs.bin \
+            .pio/build/lolin32/bootloader.bin \
+            .pio/build/lolin32/partitions.bin \
+            --clobber
+
+      - name: Zusammenfassung
+        run: |
+          {
+            echo "### Installer aktualisiert"
+            echo ""
+            echo "| Datei | Größe |"
+            echo "|---|---:|"
+            for f in .pio/build/lolin32/firmware.bin .pio/build/lolin32/spiffs.bin; do
+              printf "| %s | %s |\n" "$(basename $f)" "$(numfmt --to=iec-i --suffix=B $(stat -c%s $f))"
+            done
+            echo ""
+            echo "Flashen: https://meistertr.github.io/TL1-installer/"
+          } >> "$GITHUB_STEP_SUMMARY"
