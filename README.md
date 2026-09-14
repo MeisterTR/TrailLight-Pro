@@ -120,6 +120,13 @@ pio run -t uploadfs        # Dateisystem -- NICHT vergessen
 > eine Seite ohne Gestaltung und ohne Funktion, weil CSS und JavaScript mit
 > 404 beantwortet werden.
 
+CSS und JavaScript werden **gzip-komprimiert** ausgeliefert. Bearbeitet wird
+`web/`, nach `data/` wandert nur die gepackte Fassung — erzeugt von
+[`tools/gzip_assets.py`](tools/gzip_assets.py), das `platformio.ini` vor
+jedem Build selbst aufruft. Unkomprimiert nebenher darf nichts liegen:
+`AsyncFileResponse` greift nur dann zur `.gz`, wenn die normale Datei fehlt.
+Gemessen am Gerät: 39.029 → 11.954 Byte für beide Dateien zusammen.
+
 Den seriellen Port stellst du in [`platformio.ini`](platformio.ini) ein oder
 gibst ihn mit `--upload-port COM7` direkt an.
 
@@ -426,7 +433,8 @@ src/main.cpp            Ausgänge, Leistungslogik, Webserver, WLAN, LED, Tiefsch
 src/tlp_ble.cpp         BLE: Scan, Verbindung, Bonding, Reconnect, Belegung
 include/tlp_ble.h       Schnittstelle dazu
 include/tlp_remote.h    Tastenerkennung -- reine Logik, ohne BLE und Hardware
-data/                   Weboberfläche im SPIFFS (CSS, JavaScript, Logos)
+web/                    Quellen der Weboberfläche (CSS, JavaScript)
+data/                   was ins SPIFFS wandert: Logos, dazu die erzeugten .gz
 test/test_decoder/      Host-Test der Tastenerkennung
 UMBAU-VISU-A.md         Arbeitsanleitung zum Umbau der Oberfläche
 ```
@@ -487,9 +495,20 @@ pio test -e native
 ```
 
 Der Test in [`test/test_decoder/`](test/test_decoder/) spielt die gemessenen
-Byte-Folgen aller sieben Tasten durch, prüft die 12-Bit-Entpackung gegen die
-dokumentierten Werte und stellt sicher, dass 200 Leerlauf-Frames keine Taste
-auslösen. Er braucht ein `g++` auf dem Rechner; die Firmware baut auch ohne.
+Byte-Folgen aller sieben Tasten durch und prüft zusätzlich die beiden Fälle,
+in denen die Erkennung früher danebenlag:
+
+- **Rauschen innerhalb eines offenen Blocks.** Gehen die Bewegungsframes
+  verloren, darf nichts geschaltet werden. Vorher fiel das auf „Mitte" durch —
+  aus einem Richtungsdruck wurde das Bremslicht.
+- **Verlorener Release.** Bleibt der abschließende Report aus, muss der Block
+  nach `TLP_BLOCK_TIMEOUT_MS` verfallen. Vorher war danach jeder Tastendruck
+  um einen versetzt.
+
+Die Zeit kommt als Parameter in `feed()` herein, damit der Test die Uhr
+stellen kann und die Datei frei von Hardware bleibt.
+
+Er braucht ein `g++` auf dem Rechner; die Firmware baut auch ohne.
 
 ---
 

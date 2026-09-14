@@ -8,18 +8,24 @@
 #include <ESPmDNS.h>
 #include <esp_sleep.h>
 #include <driver/gpio.h>
+#include "tlp_eeprom.h"
 #include "tlp_ble.h"
 
 // ======================= EEPROM-Konfiguration =======================
-#define EEPROM_SIZE 512
-#define SSID_ADDR 0
-#define PASS_ADDR 32
-#define TEST_DURATION_ADDR 96
-#define SHUTOFF_ADDR 97           // Ruhezeit in Minuten, 0 = aus
-#define MAGIC_ADDR 101
-#define MAGIC_VALUE 0x42
-// Ab Adresse 110 liegt die Fernbedienung (eigenes Magic, s. tlp_ble.cpp).
+// Die Belegung steht vollstaendig in include/tlp_eeprom.h -- inklusive der
+// Bereiche der Fernbedienung und der static_asserts, die Ueberlappungen
+// beim Uebersetzen auffliegen lassen.
+#define EEPROM_SIZE        TLP_EE_SIZE
+#define SSID_ADDR          TLP_EE_SSID
+#define PASS_ADDR          TLP_EE_PASS
+#define TEST_DURATION_ADDR TLP_EE_TEST_DURATION
+#define SHUTOFF_ADDR       TLP_EE_SHUTOFF
+#define MAGIC_ADDR         TLP_EE_MAGIC
+#define MAGIC_VALUE        TLP_EE_MAGIC_VALUE
 #define MAX_TOTAL_POWER 60.0f
+// So lange darf die WLAN-Verbindung im Betrieb weg sein, bevor der
+// Access Point als Rückfallebene hochkommt.
+#define WIFI_LOST_GRACE_MS 30000UL
 
 #define DEVICE_HOSTNAME "TrailLightPro"
 
@@ -37,12 +43,25 @@ const char* ap_password = "12345678";
 const int BATTERY_PIN = 34;       // ADC-Pin (GPIO34)
 const float VOLTAGE_MIN = 1.15;   // 0% - Akku leer
 const float VOLTAGE_MAX = 2.10;   // 100% - Akku voll
+
+// Teilerverhaeltnis der Spannungsmessung. Stand bisher doppelt: einmal in
+// C++, einmal im JavaScript. Jetzt rechnet nur die Firmware und liefert die
+// fertige Spannung mit.
+// ACHTUNG: Der verbaute Teiler aus 47 k und 10 k hat rechnerisch 5,7, nicht
+// 6 — die Anzeige liegt damit rund 5 % zu hoch. Welcher Wert richtig ist,
+// haengt am tatsaechlich verbauten Akku; siehe docs/HARDWARE.md.
+#define BATTERY_DIVIDER 6.0f
+
+// Schwellen fuer den Akkuzustand. Ebenfalls nur hier: LED, Chipfarbe und
+// CSS-Klasse lasen frueher drei verschiedene Groessen, sodass das Geraet
+// gleichzeitig "Warnung" und "alles gut" melden konnte.
+#define BATTERY_LOW_PCT       20
+#define BATTERY_CRITICAL_PCT  10
 float batteryPercent = 0;
 float batteryVoltage = 0;
 
 // ======================= Webserver =======================
 AsyncWebServer server(80);
-bool isAPMode = false;
 
 // ======================= Ausgänge =======================
 struct OutputPin {
@@ -109,6 +128,53 @@ void setOutput(size_t i, bool on) {
   if (on && !was) outputOnSince[i] = millis();
 }
 
+// ======================= Ausgabe absichern =======================
+// Fremde Zeichenketten (SSID, Geraetename) landen in HTML-Attributen und in
+// JSON. Ohne Maskierung bricht ein Anfuehrungszeichen aus dem Attribut aus
+// bzw. macht die JSON-Antwort unlesbar — und der Browser verwirft dann die
+// komplette Liste, nicht nur den einen Eintrag.
+
+String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 16);
+  for (unsigned int i = 0; i < in.length(); i++) {
+    char c = in[i];
+    switch (c) {
+      case '&':  out += F("&amp;");  break;
+      case '<':  out += F("&lt;");   break;
+      case '>':  out += F("&gt;");   break;
+      case '"':  out += F("&quot;"); break;
+      case '\'': out += F("&#39;");  break;
+      default:   out += c;
+    }
+  }
+  return out;
+}
+
+String jsonEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 16);
+  for (unsigned int i = 0; i < in.length(); i++) {
+    char c = in[i];
+    switch (c) {
+      case '"':  out += F("\\\""); break;
+      case '\\': out += F("\\\\"); break;
+      case '\n': out += F("\\n");  break;
+      case '\r': out += F("\\r");  break;
+      case '\t': out += F("\\t");  break;
+      default:
+        if ((uint8_t)c < 0x20) {          // uebrige Steuerzeichen
+          char buf[8];
+          snprintf(buf, sizeof(buf), "\\u%04X", (uint8_t)c);
+          out += buf;
+        } else {
+          out += c;                        // UTF-8 darf roh durch
+        }
+    }
+  }
+  return out;
+}
+
 // Klartextliste der Lampen in einer Bitmaske.
 String namesForMask(uint8_t mask) {
   String s;
@@ -139,10 +205,19 @@ float powerForMask(uint8_t mask) {
 // würde der Tastendruck sich selbst rückgängig machen.
 // Gibt false zurück (und schaltet nichts), wenn auch nach dem Abwurf noch
 // zu viel anliegt; `shedOut` nennt die abgeworfenen Lampen.
+// Der Mutex schuetzt Lesen, Rechnen und Schreiben als ein Stueck.
+// applyStateMask() wird aus dem AsyncTCP-Task (Prioritaet 10) und aus
+// loop() (Prioritaet 1) auf demselben Kern gerufen. Wurde die Schreib-
+// schleife verdraengt, entstand eine Mischmaske, die als Ganzes nie gegen
+// MAX_TOTAL_POWER geprueft war -- konstruierbar sind 84 W bei erlaubten 60.
+portMUX_TYPE outputMux = portMUX_INITIALIZER_UNLOCKED;
+
 bool applyStateMask(uint8_t target, float* powerOut = nullptr,
                     uint8_t protect = 0, uint8_t* shedOut = nullptr) {
   uint8_t shed = 0;
   unsigned long now = millis();
+
+  portENTER_CRITICAL(&outputMux);
 
   while (powerForMask(target) > MAX_TOTAL_POWER) {
     int           victim = -1;
@@ -164,11 +239,15 @@ bool applyStateMask(uint8_t target, float* powerOut = nullptr,
   float total = powerForMask(target);
   if (powerOut) *powerOut = total;
   if (shedOut)  *shedOut  = shed;
-  if (total > MAX_TOTAL_POWER) return false;
+  if (total > MAX_TOTAL_POWER) {
+    portEXIT_CRITICAL(&outputMux);
+    return false;
+  }
 
   for (size_t i = 0; i < pinCount; i++) setOutput(i, (target & (1 << i)) != 0);
   // Jeder Schaltvorgang schiebt die Ruheabschaltung nach hinten.
   lastSwitchActivity = millis();
+  portEXIT_CRITICAL(&outputMux);
   return true;
 }
 
@@ -177,48 +256,85 @@ bool applyStateMask(uint8_t target, float* powerOut = nullptr,
 // umnummerieren, nur hinten anhängen.
 enum ActionKind : uint8_t { AK_NONE = 0, AK_TOGGLE, AK_ON, AK_OFF };
 
+// Die Positionen in outputPins[] haben Namen. Das ist die einzige Stelle,
+// die die Reihenfolge kennt -- frueher kodierten sieben Defines sie ein
+// zweites Mal, und wer eine Leuchte einfuegte, musste beide von Hand im
+// Gleichtakt halten, ohne dass der Compiler etwas gemerkt haette.
+enum LampIndex : uint8_t {
+  L_SCHLUSS_L = 0, L_SCHLUSS_R, L_BLINK_L, L_BLINK_R,
+  L_BREMSE, L_NEBEL, L_RUECK, LAMP_COUNT
+};
+static_assert(LAMP_COUNT == sizeof(outputPins) / sizeof(OutputPin),
+              "LampIndex und outputPins[] sind auseinandergelaufen");
+
+// Maske aus Indizes, statt sie von Hand hinzuschreiben.
+static constexpr uint8_t lampMask(uint8_t i) { return (uint8_t)(1u << i); }
+#define M_ALLE ((uint8_t)((1u << LAMP_COUNT) - 1u))
+
 struct RemoteAction {
-  const char* label;
+  const char* label;   // nullptr = Name kommt aus outputPins[lamp]
   ActionKind  kind;
-  uint8_t     mask;   // Bitmaske über outputPins
+  int8_t      lamp;    // Index in outputPins, -1 = Gruppe (dann zaehlt mask)
+  uint8_t     mask;    // nur bei lamp == -1
 };
 
-#define M_SL_L   (1 << 0)   // Schlusslicht links
-#define M_SL_R   (1 << 1)   // Schlusslicht rechts
-#define M_BL_L   (1 << 2)   // Blinker links
-#define M_BL_R   (1 << 3)   // Blinker rechts
-#define M_BREMSE (1 << 4)
-#define M_NEBEL  (1 << 5)
-#define M_RUECK  (1 << 6)
-#define M_ALLE   0x7F
-
+// ACHTUNG: Die IDs (Kommentarnummern) stehen im EEPROM und im Webinterface.
+// Bestehende Eintraege nicht umnummerieren, nur hinten anhaengen.
 const RemoteAction remoteActions[] = {
-  /*  0 */ { "— keine Funktion",        AK_NONE,   0 },
-  /*  1 */ { "Schlusslicht links",      AK_TOGGLE, M_SL_L },
-  /*  2 */ { "Schlusslicht rechts",     AK_TOGGLE, M_SL_R },
-  /*  3 */ { "Blinker links",           AK_TOGGLE, M_BL_L },
-  /*  4 */ { "Blinker rechts",          AK_TOGGLE, M_BL_R },
-  /*  5 */ { "Bremslicht",              AK_TOGGLE, M_BREMSE },
-  /*  6 */ { "Nebelschlussleuchte",     AK_TOGGLE, M_NEBEL },
-  /*  7 */ { "Rückfahrscheinwerfer",    AK_TOGGLE, M_RUECK },
-  /*  8 */ { "Schlusslichter umschalten", AK_TOGGLE, M_SL_L | M_SL_R },
-  /*  9 */ { "Schlusslichter ein",      AK_ON,     M_SL_L | M_SL_R },
-  /* 10 */ { "Schlusslichter aus",      AK_OFF,    M_SL_L | M_SL_R },
-  /* 11 */ { "Warnblinker",             AK_TOGGLE, M_BL_L | M_BL_R },
-  /* 12 */ { "Alles aus",               AK_OFF,    M_ALLE },
+  /*  0 */ { "— keine Funktion",          AK_NONE,   -1, 0 },
+  /*  1 */ { nullptr,                     AK_TOGGLE, L_SCHLUSS_L, 0 },
+  /*  2 */ { nullptr,                     AK_TOGGLE, L_SCHLUSS_R, 0 },
+  /*  3 */ { nullptr,                     AK_TOGGLE, L_BLINK_L,   0 },
+  /*  4 */ { nullptr,                     AK_TOGGLE, L_BLINK_R,   0 },
+  /*  5 */ { nullptr,                     AK_TOGGLE, L_BREMSE,    0 },
+  /*  6 */ { nullptr,                     AK_TOGGLE, L_NEBEL,     0 },
+  /*  7 */ { nullptr,                     AK_TOGGLE, L_RUECK,     0 },
+  /*  8 */ { "Schlusslichter umschalten", AK_TOGGLE, -1, lampMask(L_SCHLUSS_L) | lampMask(L_SCHLUSS_R) },
+  /*  9 */ { "Schlusslichter ein",        AK_ON,     -1, lampMask(L_SCHLUSS_L) | lampMask(L_SCHLUSS_R) },
+  /* 10 */ { "Schlusslichter aus",        AK_OFF,    -1, lampMask(L_SCHLUSS_L) | lampMask(L_SCHLUSS_R) },
+  /* 11 */ { "Warnblinker",               AK_TOGGLE, -1, lampMask(L_BLINK_L)   | lampMask(L_BLINK_R)   },
+  /* 12 */ { "Alles aus",                 AK_OFF,    -1, M_ALLE },
 };
 const size_t remoteActionCount = sizeof(remoteActions) / sizeof(RemoteAction);
+
+// Beschriftung und Maske einer Aktion. Bei Einzelleuchten stammt beides aus
+// outputPins[] -- damit gibt es keine zweite Namensliste mehr, die beim
+// Umbenennen vergessen werden koennte.
+const char* actionLabel(size_t id) {
+  const RemoteAction& a = remoteActions[id];
+  return a.label ? a.label : outputPins[a.lamp].name;
+}
+
+uint8_t actionMask(size_t id) {
+  const RemoteAction& a = remoteActions[id];
+  return a.lamp >= 0 ? lampMask((uint8_t)a.lamp) : a.mask;
+}
 
 // ======================= Statusdefinitionen =======================
 enum SystemStatus {
   STATUS_BOOTING,
   STATUS_WIFI_CONNECTED,
   STATUS_AP_MODE,
-  STATUS_LOW_BATTERY,   // (nicht mehr direkt genutzt für LED-Umschaltung)
   STATUS_ERROR
 };
 
 SystemStatus currentStatus = STATUS_BOOTING;
+
+// Frueher lief daneben ein `bool isAPMode`, das an vier Stellen von Hand im
+// Gleichtakt gehalten wurde. Es war immer exakt dieser Vergleich.
+inline bool isAPMode() { return currentStatus == STATUS_AP_MODE; }
+
+// Ließ sich das Dateisystem einbinden? Ohne es fehlen CSS und JavaScript,
+// die Oberfläche ist dann tot — das bleibt dauerhaft ein Fehlerzustand.
+bool spiffsOk = true;
+
+// Neustart wird im Webhandler nur angemeldet und in loop() ausgeführt —
+// dort darf blockiert werden, und die Antwort ist bis dahin draußen.
+bool          restartRequested   = false;
+unsigned long restartRequestedAt = 0;
+
+// Seit wann ist die WLAN-Verbindung im Betrieb weg? 0 = sie steht.
+unsigned long staLostSince = 0;
 
 // ======================= LED: Einfarbige Status-LED auf Pin 2 =======================
 #define STATUS_LED_PIN      2      // GPIO2
@@ -290,17 +406,22 @@ void runLedPattern() {
 
 // zentrale Szenenlogik (Prioritäten)
 void updateLedScene() {
-  // Höchste Priorität zuerst
-  if (currentStatus == STATUS_ERROR) {
+  // Höchste Priorität zuerst.
+  // spiffsOk wird direkt geprüft, nicht über currentStatus: connectToWiFi()
+  // setzt den Status danach ohnehin auf AP- oder WLAN-Betrieb und würde einen
+  // dort gesetzten STATUS_ERROR wieder überschreiben.
+  if (!spiffsOk) {
     selectPattern(&PAT_ERROR);
-  } else if (batteryPercent < 10) {
+  } else if (currentStatus == STATUS_ERROR) {
+    selectPattern(&PAT_ERROR);
+  } else if (batteryPercent < BATTERY_CRITICAL_PCT) {
     selectPattern(&PAT_CRIT_BATT);
-  } else if (batteryPercent < 20) {
+  } else if (batteryPercent < BATTERY_LOW_PCT) {
     selectPattern(&PAT_LOW_BATT);
   // AP-Modus zuerst: dort ist der Stationsstatus immer WL_DISCONNECTED,
   // sonst gewinnt unten immer das "Verbinde"-Muster und PAT_AP_MODE waere
   // nie zu sehen.
-  } else if (isAPMode) {
+  } else if (isAPMode()) {
     selectPattern(&PAT_AP_MODE);
   } else if (WiFi.status() == WL_DISCONNECTED || WiFi.status() == WL_IDLE_STATUS) {
     selectPattern(&PAT_CONNECTING);
@@ -321,44 +442,55 @@ void blinkRestartPattern() {
 }
 
 // ======================= EEPROM-Funktionen =======================
-void saveTestDuration(unsigned int duration) {
-  EEPROM.begin(EEPROM_SIZE);
+// ======================= EEPROM: Rueckgabewerte auswerten =======================
+// Der EEPROM liegt auf NVS. begin() scheitert bei vollem NVS -- dort legt
+// auch das BLE-Bonding ab -- und commit() kann ebenfalls fehlschlagen.
+// Vorher wurde beides ignoriert: handleSettings meldete "gespeichert",
+// startete neu, und das Geraet las die alten Daten.
+
+bool saveTestDuration(unsigned int duration) {
+  if (!EEPROM.begin(EEPROM_SIZE)) return false;
   EEPROM.write(TEST_DURATION_ADDR, duration);
-  EEPROM.commit();
+  bool ok = EEPROM.commit();
   EEPROM.end();
+  return ok;
 }
 
 unsigned int loadTestDuration() {
-  EEPROM.begin(EEPROM_SIZE);
+  if (!EEPROM.begin(EEPROM_SIZE)) return 3;
   unsigned int duration = EEPROM.read(TEST_DURATION_ADDR);
   EEPROM.end();
   if (duration < 1 || duration > 10) duration = 3;
   return duration;
 }
 
-void saveShutoffMinutes(unsigned int minutes) {
-  EEPROM.begin(EEPROM_SIZE);
+bool saveShutoffMinutes(unsigned int minutes) {
+  if (!EEPROM.begin(EEPROM_SIZE)) return false;
   EEPROM.write(SHUTOFF_ADDR, (uint8_t)minutes);
-  EEPROM.commit();
+  bool ok = EEPROM.commit();
   EEPROM.end();
+  return ok;
 }
 
 unsigned int loadShutoffMinutes() {
-  EEPROM.begin(EEPROM_SIZE);
+  // Scheitert begin(), liefert read() 0 -- das hiesse "keine Abschaltung".
+  // Genau deshalb wird hier der Vorgabewert zurueckgegeben und nicht 0.
+  if (!EEPROM.begin(EEPROM_SIZE)) return SHUTOFF_DEFAULT;
   uint8_t v = EEPROM.read(SHUTOFF_ADDR);
   EEPROM.end();
-  // 0xFF = nie beschrieben (Geräte aus der Zeit vor dieser Funktion).
-  // 0 ist eine gültige Wahl und heißt "keine Abschaltung".
+  // 0xFF = nie beschrieben (Geraete aus der Zeit vor dieser Funktion).
+  // 0 ist eine gueltige Wahl und heisst "keine Abschaltung".
   if (v == 0xFF || v > SHUTOFF_MAX) return SHUTOFF_DEFAULT;
   return v;
 }
 
-void saveWiFiCredentials(const String &ssid, const String &password) {
-  EEPROM.begin(EEPROM_SIZE);
-  for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, i < ssid.length() ? ssid[i] : 0);
-  for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, i < password.length() ? password[i] : 0);
-  EEPROM.commit();
+bool saveWiFiCredentials(const String &ssid, const String &password) {
+  if (!EEPROM.begin(EEPROM_SIZE)) return false;
+  for (int i = 0; i < 32; ++i) EEPROM.write(SSID_ADDR + i, i < (int)ssid.length() ? ssid[i] : 0);
+  for (int i = 0; i < 64; ++i) EEPROM.write(PASS_ADDR + i, i < (int)password.length() ? password[i] : 0);
+  bool ok = EEPROM.commit();
   EEPROM.end();
+  return ok;
 }
 
 void loadWiFiCredentials() {
@@ -370,15 +502,15 @@ void loadWiFiCredentials() {
   saved_ssid = "";
   for (int i = 0; i < 32; ++i) {
     uint8_t b = EEPROM.read(SSID_ADDR + i);
-    if (b == 0x00 || b == 0xFF) break;
-    if (b >= 32 && b <= 126) saved_ssid += char(b);
+    if (b == 0x00 || b == 0xFF) break;   // 0xFF kommt in UTF-8 nie vor
+    saved_ssid += char(b);               // Umlaute sind Mehrbyte-UTF-8
   }
 
   saved_password = "";
   for (int i = 0; i < 64; ++i) {
     uint8_t b = EEPROM.read(PASS_ADDR + i);
     if (b == 0x00 || b == 0xFF) break;
-    if (b >= 32 && b <= 126) saved_password += char(b);
+    saved_password += char(b);
   }
 
   EEPROM.end();
@@ -398,30 +530,63 @@ void setupPins() {
 
 // Letzte abgelehnte Aktion, damit ein wirkungsloser Tastendruck im
 // Webinterface nicht unerklärt bleibt.
-String remoteLastError = "";
+// Feste Puffer statt String: gelesen werden sie im AsyncTCP-Task, neu
+// gesetzt im loop()-Task. String::operator= gibt den alten Heap-Puffer frei
+// -- eine Verdraengung zwischen free() und Zuweisung liess den Webserver
+// ueber einen baumelnden Zeiger lesen. Der portMUX haelt zusaetzlich die
+// Kopie zusammen; ein abgeschnittener Text ist unschoen, ein halber
+// Zeiger nicht.
+#define REMOTE_MSG_LEN 96
+char remoteLastError[REMOTE_MSG_LEN] = "";
 // Letzter Lastabwurf — Hinweis, keine Fehlermeldung.
-String remoteLastNote = "";
+char remoteLastNote[REMOTE_MSG_LEN] = "";
+portMUX_TYPE remoteMsgMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Setzen und Lesen laufen immer ueber diese beiden.
+void setRemoteMsg(char* ziel, const String& text) {
+  portENTER_CRITICAL(&remoteMsgMux);
+  strncpy(ziel, text.c_str(), REMOTE_MSG_LEN - 1);
+  ziel[REMOTE_MSG_LEN - 1] = 0;
+  portEXIT_CRITICAL(&remoteMsgMux);
+}
+
+String getRemoteMsg(const char* quelle) {
+  char kopie[REMOTE_MSG_LEN];
+  portENTER_CRITICAL(&remoteMsgMux);
+  memcpy(kopie, quelle, REMOTE_MSG_LEN);
+  portEXIT_CRITICAL(&remoteMsgMux);
+  kopie[REMOTE_MSG_LEN - 1] = 0;
+  return String(kopie);
+}
 
 // Wird aus TlpBle::loop() gerufen, also aus dem Arduino-loop() — nicht aus
 // dem BLE-Host-Task. Hier darf gearbeitet werden.
 void onRemoteButton(TlpButton button, uint8_t actionId) {
   if (actionId == 0 || actionId >= remoteActionCount) return;
   const RemoteAction& a = remoteActions[actionId];
+  const uint8_t  mask  = actionMask(actionId);
+  const char*    label = actionLabel(actionId);
 
   uint8_t before = currentStateMask();
   uint8_t target = before;
 
   switch (a.kind) {
-    case AK_ON:     target |=  a.mask; break;
-    case AK_OFF:    target &= ~a.mask; break;
+    case AK_ON:     target |=  mask; break;
+    case AK_OFF:    target &= ~mask; break;
     case AK_TOGGLE:
       // Gruppe: irgendetwas an -> alles aus, sonst alles an.
-      if (before & a.mask) target &= ~a.mask;
-      else                 target |=  a.mask;
+      if (before & mask) target &= ~mask;
+      else               target |=  mask;
       break;
     default: return;
   }
 
+  // Auch ein wirkungsloser Druck ist Bedienung: "Alles aus" auf bereits
+  // dunklem Geraet darf die Ruheabschaltung nicht ins Leere laufen lassen.
+  // Frueher wurde lastSwitchActivity nur in applyStateMask() gesetzt, also
+  // genau dann nicht, wenn sich nichts aenderte — der Pruefer bediente, und
+  // das Geraet schlief trotzdem ein.
+  lastSwitchActivity = millis();
   if (target == before) return;
 
   float   power = 0;
@@ -430,24 +595,31 @@ void onRemoteButton(TlpButton button, uint8_t actionId) {
   uint8_t protect = (uint8_t)(target & ~before);
 
   if (!applyStateMask(target, &power, protect, &shed)) {
-    remoteLastError = String(a.label) + ": Leistungsgrenze überschritten ("
-                    + String(power, 0) + " W von max. " + String(MAX_TOTAL_POWER, 0) + " W)";
-    remoteLastNote = "";
+    setRemoteMsg(remoteLastError, String(label) + ": Leistungsgrenze überschritten ("
+                 + String(power, 0) + " W von max. " + String(MAX_TOTAL_POWER, 0) + " W)");
+    setRemoteMsg(remoteLastNote, "");
     Serial.printf("[FB] %s -> %s abgelehnt, %.0f W > %.0f W\n",
-                  tlpButtonName(button), a.label, power, MAX_TOTAL_POWER);
+                  tlpButtonName(button), label, power, MAX_TOTAL_POWER);
     return;
   }
 
-  remoteLastError = "";
+  setRemoteMsg(remoteLastError, "");
   if (shed) {
-    remoteLastNote = namesForMask(shed) + " abgeschaltet (Leistungsgrenze)";
+    setRemoteMsg(remoteLastNote, namesForMask(shed) + " abgeschaltet (Leistungsgrenze)");
     Serial.printf("[FB] %s -> %s (%.0f W), abgeworfen: %s\n",
-                  tlpButtonName(button), a.label, power, namesForMask(shed).c_str());
+                  tlpButtonName(button), label, power, namesForMask(shed).c_str());
   } else {
-    remoteLastNote = "";
+    setRemoteMsg(remoteLastNote, "");
     Serial.printf("[FB] %s -> %s (%.0f W)\n",
-                  tlpButtonName(button), a.label, power);
+                  tlpButtonName(button), label, power);
   }
+}
+
+// Der eine Akkuzustand, den Firmware und Oberflaeche gemeinsam benutzen.
+const char* batteryState() {
+  if (batteryPercent < BATTERY_CRITICAL_PCT) return "critical";
+  if (batteryPercent < BATTERY_LOW_PCT)      return "low";
+  return "ok";
 }
 
 String getBatteryStatus() {
@@ -514,7 +686,6 @@ void setupAccessPoint() {
   Serial.println(WiFi.softAPgetHostname());
   Serial.print("AP IP: ");
   Serial.println(WiFi.softAPIP());
-  isAPMode = true;
 }
 
 void connectToWiFi() {
@@ -533,7 +704,6 @@ void connectToWiFi() {
     WiFi.begin(saved_ssid.c_str(), saved_password.c_str());
     for (int i = 0; i < 20; i++) {
       if (WiFi.status() == WL_CONNECTED) {
-        isAPMode = false;
         currentStatus = STATUS_WIFI_CONNECTED;
         Serial.println("\nWiFi verbunden! AP als Fallback aktiv");
         return;
@@ -559,16 +729,26 @@ void connectToWiFi() {
 }
 
 // ======================= HTML / Web UI =======================
+// Die Seite liegt derzeit bei rund 9 KB. Einmal vorab Platz holen, statt
+// ihn ueber rund 80 Verkettungen Stueck fuer Stueck nachzufordern: das
+// spart ebenso viele realloc-Aufrufe und damit Fragmentierung.
+// Vor allem aber wird ein Fehlschlag sichtbar -- String::operator+= wirft
+// den Rueckgabewert von concat() weg, eine gescheiterte Vergroesserung
+// blieb also unbemerkt und der Browser bekam HTTP 200 mit abgeschnittener
+// Seite. Reicht der Speicher nicht, liefert generatePage() jetzt einen
+// leeren String, und handleRoot antwortet ehrlich mit 503.
+#define PAGE_RESERVE 10240
+
 String generatePage() {
   unsigned long uptime = millis() / 1000;
 
-  String lightNames;
-  for (size_t i = 0; i < pinCount; i++) {
-    if (i > 0) lightNames += ",";
-    lightNames += outputPins[i].name;
+  String html;
+  if (!html.reserve(PAGE_RESERVE)) {
+    Serial.println(F("[WEB] Kein Speicher fuer die Seite"));
+    return String();
   }
 
-  String html = R"rawliteral(
+  html += R"rawliteral(
 <!DOCTYPE html>
 <html lang="de">
 <head>
@@ -598,6 +778,9 @@ String generatePage() {
 <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
 <symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
 </defs></svg>
+<!-- Faengt Klicks neben offenen Dialogen ab. Ohne das ging ein Tipp
+     durch und konnte bei gescrollter Seite einen Leuchten-Knopf treffen. -->
+<div id="modalBackdrop"></div>
 <header>
   <img src="/logo-192.png" alt="Logo">
   <h1>TrailLight Pro</h1>
@@ -626,7 +809,7 @@ String generatePage() {
 <div id="wifiModal" class="modal">
   <div class="modal-header">
     <h3 style="color: var(--accent);">Verfügbare WiFi-Netzwerke</h3>
-    <button class="close-btn" onclick="document.getElementById('wifiModal').style.display='none'">&times;</button>
+    <button class="close-btn" onclick="hideModal('wifiModal')">&times;</button>
   </div>
   <div class="modal-content">
     <button class="mdc-button" onclick="scanWifiNetworks()" style="margin-bottom: 20px;">
@@ -643,13 +826,13 @@ String generatePage() {
   <div class="modal-content">
     <div style="display: flex; justify-content: center; gap: 16px; margin-bottom: 24px; flex-wrap: wrap;">
       <div class="mdc-chip" style="background-color: )rawliteral";
-  html += (isAPMode ? "var(--warn-bg)" : "var(--ok-bg)");
+  html += (isAPMode() ? "var(--warn-bg)" : "var(--ok-bg)");
   html += R"rawliteral(;"><div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
-  html += (isAPMode ? "var(--warn)" : "var(--ok)");
+  html += (isAPMode() ? "var(--warn)" : "var(--ok)");
   // AP und Station teilen sich dasselbe Symbol; unterschieden wird ueber
   // die Farbe und den Text daneben.
   html += R"rawliteral(;"><svg class="ic"><use href="#i-wifi"/></svg></div><div class="mdc-chip__text">)rawliteral";
-  html += (isAPMode ? "AP-Modus" : "WLAN: " + saved_ssid);
+  html += (isAPMode() ? String("AP-Modus") : "WLAN: " + htmlEscape(saved_ssid));
   html += R"rawliteral(</div></div>
       <div class="mdc-chip battery-chip" style="background-color: var(--ok-bg);">
         <div class="mdc-chip__icon mdc-chip__icon--leading" style="color: var(--ok);">
@@ -659,7 +842,7 @@ String generatePage() {
   // War ein JS-Template-Literal in einem C++-Rohstring: der Text
   // "${String((batteryVoltage * 6), 2)}V" stand woertlich auf der Seite,
   // bis das JavaScript ihn ueberschrieben hat.
-  html += String(batteryVoltage * 6, 2) + "V";
+  html += String(batteryVoltage * BATTERY_DIVIDER, 2) + "V";
   html += R"rawliteral(</div>
       </div>
     </div>
@@ -688,7 +871,7 @@ String generatePage() {
       <div class="mdc-text-field">
         <label class="mdc-text-field__label">WiFi SSID</label>
         <input type="text" id="wifiSsid" class="mdc-text-field__input" value=")rawliteral";
-  html += saved_ssid;
+  html += htmlEscape(saved_ssid);
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
@@ -696,7 +879,7 @@ String generatePage() {
       <div class="mdc-text-field">
         <label class="mdc-text-field__label">WiFi Passwort</label>
         <input type="password" id="wifiPassword" class="mdc-text-field__input" value=")rawliteral";
-  html += saved_password;
+  html += htmlEscape(saved_password);
   html += R"rawliteral(" style="text-align: center;">
       </div>
     </div>
@@ -710,7 +893,7 @@ String generatePage() {
 <div id="bleModal" class="modal">
   <div class="modal-header">
     <h3 style="color: var(--accent);">Fernbedienung suchen</h3>
-    <button class="close-btn" onclick="document.getElementById('bleModal').style.display='none'">&times;</button>
+    <button class="close-btn" onclick="hideModal('bleModal')">&times;</button>
   </div>
   <div class="modal-content">
     <p style="text-align:center; font-size:14px; color:var(--muted); margin-top:0;">
@@ -829,7 +1012,12 @@ void handleBattery(AsyncWebServerRequest *request) {
   String json = "{";
   json += "\"percent\":" + String(batteryPercent) + ",";
   json += "\"voltage\":" + String(batteryVoltage, 2) + ",";
-  json += "\"mode\":\"" + String(isAPMode ? "ap" : "wifi") + "\"";
+  // `volts` ist die fertig hochgerechnete Akkuspannung, `state` der eine
+  // Zustand, den auch die LED benutzt. Die Oberfläche rechnet und
+  // entscheidet damit nichts mehr selbst.
+  json += "\"volts\":" + String(batteryVoltage * BATTERY_DIVIDER, 2) + ",";
+  json += "\"state\":\"" + String(batteryState()) + "\",";
+  json += "\"mode\":\"" + String(isAPMode() ? "ap" : "wifi") + "\"";
   json += "}";
   request->send(200, "application/json", json);
 }
@@ -852,12 +1040,20 @@ void handleSettings(AsyncWebServerRequest *request) {
     return;
   }
 
-  int newDuration = request->getParam("duration", true)->value().toInt();
+  // Klemmen wie beim Shutoff darunter. Ohne das ergibt duration=-1 nach der
+  // Zuweisung an unsigned int 4294967295 — der Testlauf endete nie und liess
+  // eine Leuchte an.
+  long rawDuration = request->getParam("duration", true)->value().toInt();
+  if (rawDuration < 1)  rawDuration = 1;
+  if (rawDuration > 10) rawDuration = 10;
+  int newDuration = (int)rawDuration;
   String newSSID = request->getParam("ssid", true)->value();
   String newPassword = request->getParam("password", true)->value();
 
+  bool ok = true;
+
   testDuration = newDuration;
-  saveTestDuration(testDuration);
+  ok = saveTestDuration(testDuration) && ok;
 
   // Optional, damit ein aelterer Client den Wert nicht ungewollt loescht.
   if (request->hasParam("shutoff", true)) {
@@ -865,29 +1061,50 @@ void handleSettings(AsyncWebServerRequest *request) {
     if (v < 0) v = 0;
     if (v > SHUTOFF_MAX) v = SHUTOFF_MAX;
     shutoffMinutes = (unsigned int)v;
-    saveShutoffMinutes(shutoffMinutes);
+    ok = saveShutoffMinutes(shutoffMinutes) && ok;
     lastSwitchActivity = millis();     // neue Frist ab jetzt
     Serial.printf("Ruheabschaltung: %s\n",
                   shutoffMinutes ? (String(shutoffMinutes) + " min").c_str() : "aus");
   }
 
   bool wifiChanged = (newSSID != saved_ssid) || (newPassword != saved_password);
-  saveWiFiCredentials(newSSID, newPassword);
+  ok = saveWiFiCredentials(newSSID, newPassword) && ok;
+
+  // Schreiben fehlgeschlagen? Dann NICHT neu starten -- das Geraet laese
+  // sonst die alten Daten und der Nutzer haette "gespeichert" gelesen.
+  if (!ok) {
+    Serial.println(F("EEPROM: Schreiben fehlgeschlagen"));
+    request->send(500, "application/json",
+                  "{\"status\":\"error\",\"restart\":false,"
+                  "\"message\":\"Speichern fehlgeschlagen - Einstellungen unveraendert\"}");
+    return;
+  }
 
   if (wifiChanged) {
     request->send(200, "application/json",
-                  "{\"status\":\"success\",\"restart\":true,\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Änderung...\"}");
-    blinkRestartPattern();  // Optionaler kurzer Hinweis
-    ESP.restart();
+                  "{\"status\":\"success\",\"restart\":true,"
+                  "\"message\":\"Einstellungen gespeichert! Neustart wegen WiFi-Aenderung...\"}");
+    // Neustart NUR anmelden. Frueher lief hier blinkRestartPattern() mit
+    // 1600 ms delay() und danach ESP.restart() -- mitten im AsyncTCP-Task,
+    // bevor die gerade abgesetzte Antwort den Socket verlassen hatte. Der
+    // Nutzer sah "Failed to fetch", obwohl korrekt gespeichert wurde, und
+    // speicherte ein zweites Mal. Ausgefuehrt wird der Neustart in loop().
+    restartRequested = true;
+    restartRequestedAt = millis();
   } else {
     request->send(200, "application/json",
-                  "{\"status\":\"success\",\"restart\":false,\"message\":\"Einstellungen gespeichert\"}");
+                  "{\"status\":\"success\",\"restart\":false,"
+                  "\"message\":\"Einstellungen gespeichert\"}");
   }
 }
 
 // Der Scan darf den AP nicht abschalten: das Handy haengt daran, die Antwort
 // kaeme sonst nie an. Und er darf nicht blockieren — dieser Handler laeuft im
 // AsyncTCP-Task. Also asynchron scannen und den Fortschritt abfragen lassen.
+// Merkt den WLAN-Modus ueber einen Scan hinweg (Befund 10).
+static wifi_mode_t modeBeforeScan      = WIFI_AP;
+static bool        restoreModeAfterScan = false;
+
 void handleScanWifi(AsyncWebServerRequest *request) {
   int n = WiFi.scanComplete();
 
@@ -898,7 +1115,17 @@ void handleScanWifi(AsyncWebServerRequest *request) {
 
   if (n == WIFI_SCAN_FAILED) {          // noch keiner gelaufen -> starten
     // Zum Scannen muss die Station aktiv sein; der AP bleibt dabei stehen.
-    if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
+    // Der vorherige Modus wird gemerkt und nach dem Scan wiederhergestellt:
+    // connectToWiFi() schaltet die Station bei fehlgeschlagener Anmeldung
+    // bewusst ab, weil AP und Station eine Antenne teilen. Ohne das
+    // Zurücksetzen wäre dieser Schutz nach dem ersten Scan bis zum Neustart
+    // verloren — der AP verlöre Beacons, und das Handy flöge womöglich
+    // mitten im Speichern aus dem Netz.
+    if (WiFi.getMode() == WIFI_AP) {
+      modeBeforeScan  = WIFI_AP;
+      restoreModeAfterScan = true;
+      WiFi.mode(WIFI_AP_STA);
+    }
     WiFi.scanNetworks(true);            // true = asynchron
     request->send(200, "application/json", "{\"scanning\":true,\"networks\":[]}");
     return;
@@ -908,7 +1135,7 @@ void handleScanWifi(AsyncWebServerRequest *request) {
   for (int i = 0; i < n; ++i) {
     if (i) json += ",";
     json += "{";
-    json += "\"ssid\":\"" + WiFi.SSID(i) + "\",";
+    json += "\"ssid\":\"" + jsonEscape(WiFi.SSID(i)) + "\",";
     json += "\"rssi\":" + String(WiFi.RSSI(i)) + ",";
     json += "\"encrypted\":" + String(WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true");
     json += "}";
@@ -916,6 +1143,13 @@ void handleScanWifi(AsyncWebServerRequest *request) {
   json += "]}";
 
   WiFi.scanDelete();                    // naechster Aufruf startet neu
+
+  // Station wieder abschalten, falls sie nur fuer den Scan an war.
+  if (restoreModeAfterScan) {
+    restoreModeAfterScan = false;
+    WiFi.mode(modeBeforeScan);
+  }
+
   request->send(200, "application/json", json);
 }
 
@@ -937,8 +1171,8 @@ void handleRemoteConfig(AsyncWebServerRequest *request) {
   json += (TlpBle::lastButton() == TLP_NONE ? "" : tlpButtonName(TlpBle::lastButton()));
   json += "\",";
   json += "\"lastAge\":" + String(TlpBle::lastButtonAge() / 1000) + ",";
-  json += "\"lastError\":\"" + remoteLastError + "\",";
-  json += "\"lastNote\":\"" + remoteLastNote + "\",";
+  json += "\"lastError\":\"" + jsonEscape(getRemoteMsg(remoteLastError)) + "\",";
+  json += "\"lastNote\":\"" + jsonEscape(getRemoteMsg(remoteLastNote)) + "\",";
 
   json += "\"buttons\":[";
   for (int b = TLP_HOCH; b <= TLP_UNTEN_RECHTS; b++) {
@@ -951,7 +1185,7 @@ void handleRemoteConfig(AsyncWebServerRequest *request) {
   json += "\"actions\":[";
   for (size_t i = 0; i < remoteActionCount; i++) {
     if (i) json += ",";
-    json += "{\"id\":" + String(i) + ",\"label\":\"" + String(remoteActions[i].label) + "\"}";
+    json += "{\"id\":" + String(i) + ",\"label\":\"" + jsonEscape(actionLabel(i)) + "\"}";
   }
   json += "]}";
 
@@ -989,7 +1223,17 @@ void handleRemoteSave(AsyncWebServerRequest *request) {
     }
   }
 
-  TlpBle::applyConfig(enabled, mac, addrType, name, haveMapping ? mapping : nullptr);
+  bool macOk = TlpBle::applyConfig(enabled, mac, addrType, name,
+                                   haveMapping ? mapping : nullptr);
+  // Ungültige Adresse: Belegung und Aktiv-Flag sind übernommen, das
+  // eingetragene Gerät bleibt aber unverändert. Das muss der Nutzer
+  // erfahren — vorher meldete der Handler auch dann "gespeichert".
+  if (!macOk) {
+    request->send(400, "application/json",
+                  "{\"status\":\"error\",\"message\":\"Ungültige Geräteadresse - "
+                  "Belegung gespeichert, Gerät unverändert\"}");
+    return;
+  }
   request->send(200, "application/json",
                 "{\"status\":\"success\",\"message\":\"Fernbedienung gespeichert\"}");
 }
@@ -1017,39 +1261,48 @@ void handleRemoteAction(AsyncWebServerRequest *request) {
   request->send(200, "application/json", "{\"status\":\"success\"}");
 }
 
-void handleCSS(AsyncWebServerRequest *request) {
-  if (SPIFFS.exists("/style.min.css")) {
-    request->send(SPIFFS, "/style.min.css", "text/css");
-  } else {
-    request->send(404, "text/plain", "CSS not found");
+// ======================= Statische Dateien =======================
+// Eine Stelle für alle vier. Vorher standen hier vier Kopien desselben
+// Musters, die schon auseinandergelaufen waren: Cache-Header gab es nur beim
+// 192er-Logo, und dessen `Expires: 2592000` war kein HTTP-Datum, wirkte also
+// als "längst abgelaufen".
+//
+// Der Wächter fragt zusätzlich nach `pfad + ".gz"`: AsyncFileResponse liefert
+// die gepackte Fassung samt Content-Encoding aus, aber nur wenn die
+// unkomprimierte Datei fehlt (WebResponses.cpp:511). Genau so liegen CSS und
+// JavaScript im Dateisystem — siehe tools/gzip_assets.py.
+void sendStatic(AsyncWebServerRequest *request, const char* path,
+                const char* type, uint32_t cacheSeconds = 0) {
+  if (!SPIFFS.exists(path) && !SPIFFS.exists(String(path) + ".gz")) {
+    request->send(404, "text/plain", String(path) + " nicht im Dateisystem");
+    return;
   }
+
+  AsyncWebServerResponse *response = request->beginResponse(SPIFFS, path, type);
+  if (cacheSeconds) {
+    response->addHeader("Cache-Control",
+                        "public, max-age=" + String(cacheSeconds) + ", immutable");
+  }
+  request->send(response);
+}
+
+// Logos tragen einen Monat Cache, CSS und JavaScript nicht: die ändern sich
+// mit jeder Firmware, und ein zäher Cache war hier schon einmal die Ursache
+// für scheinbar nicht ankommende Änderungen.
+void handleCSS(AsyncWebServerRequest *request) {
+  sendStatic(request, "/style.min.css", "text/css");
 }
 
 void handleScript(AsyncWebServerRequest *request) {
-  if (SPIFFS.exists("/script.js")) {
-    request->send(SPIFFS, "/script.js", "application/javascript");
-  } else {
-    request->send(404, "text/plain", "Script not found");
-  }
+  sendStatic(request, "/script.js", "application/javascript");
 }
 
 void handleLogo192(AsyncWebServerRequest *request) {
-  if (SPIFFS.exists("/logo-192.png")) {
-    AsyncWebServerResponse *response = request->beginResponse(SPIFFS, "/logo-192.png", "image/png");
-    response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
-    response->addHeader("Expires", "2592000");
-    request->send(response);
-  } else {
-    request->send(404, "text/plain", "192px logo not found");
-  }
+  sendStatic(request, "/logo-192.png", "image/png", 2592000);
 }
 
 void handleLogo512(AsyncWebServerRequest *request) {
-  if (SPIFFS.exists("/logo-512.png")) {
-    request->send(SPIFFS, "/logo-512.png", "image/png");
-  } else {
-    request->send(404, "text/plain", "512px logo not found");
-  }
+  sendStatic(request, "/logo-512.png", "image/png", 2592000);
 }
 
 void handleManifest(AsyncWebServerRequest *request) {
@@ -1071,11 +1324,26 @@ void handleManifest(AsyncWebServerRequest *request) {
 }
 
 void handleServiceWorker(AsyncWebServerRequest *request) {
+  // Die Liste enthielt '/index.html' und '/?source=pwa' — fuer beide gibt es
+  // weder eine Route noch onNotFound. cache.addAll() lehnt bei der ersten 404
+  // ab, damit scheiterte 'install', und der Cache griff nie. Jetzt stehen nur
+  // Pfade drin, die der Server auch beantwortet.
+  //
+  // CACHE_NAME traegt die Firmware-Version: ein Update bekommt dadurch einen
+  // eigenen Cache, statt die alte Oberflaeche weiterzureichen. Der
+  // activate-Zweig raeumt die Vorgaenger weg.
   String js = R"(
-    const CACHE_NAME = 'lichttester-final-v2';
-    const ASSETS = ['/', '/index.html', '/manifest.json', '/?source=pwa'];
+    const CACHE_NAME = 'traillightpro-)";
+  js += FW_VERSION;
+  js += R"(';
+    const ASSETS = ['/', '/manifest.json', '/style.css', '/script.js', '/logo-192.png'];
     self.addEventListener('install', (e) => {
       e.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+    });
+    self.addEventListener('activate', (e) => {
+      e.waitUntil(caches.keys().then(keys => Promise.all(
+        keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))
+      )).then(() => self.clients.claim()));
     });
     self.addEventListener('fetch', (e) => {
       e.respondWith(caches.match(e.request).then(response => response || fetch(e.request)));
@@ -1085,18 +1353,32 @@ void handleServiceWorker(AsyncWebServerRequest *request) {
 }
 
 void handleRoot(AsyncWebServerRequest *request) {
-  if (request->header("X-Forwarded-Proto") == "http") {
-    String redirectUrl = "https://" + request->header("Host") + request->url();
-    AsyncWebServerResponse *response = request->beginResponse(301);
-    response->addHeader("Location", redirectUrl);
-    request->send(response);
+  String page = generatePage();
+  if (page.length() == 0) {
+    request->send(503, "text/plain",
+                  "Zu wenig Speicher fuer die Seite - bitte neu laden");
     return;
   }
-  request->send(200, "text/html", generatePage());
+  // Hier stand eine Weiterleitung auf https://, falls ein Zwischenglied
+  // X-Forwarded-Proto setzt. Das Geraet hat aber weder TLS noch einen Proxy
+  // davor -- der Browser waere auf eine Adresse geschickt worden, die nie
+  // jemand beantwortet, und die Oberflaeche waere weg gewesen.
+  request->send(200, "text/html", page);
 }
 
 // ======================= setup / loop =======================
 void setup() {
+  // Ausgänge zuerst — vor Serial, EEPROM und allem anderen.
+  // Bis hierher sind die Gate-Pegel undefiniert, und dahinter liegen bis zu
+  // 60 W. Stand setupPins() weiter unten, blieb das bei hinterlegter, aber
+  // nicht erreichbarer SSID zehn Sekunden lang so; scheitert dann auch noch
+  // softAP(), startet das Gerät neu und erreicht die Zeile nie.
+  //
+  // Das Strapping-Problem an GPIO 12 (MTDI) löst das NICHT: dessen Pegel
+  // wird vor dem ersten Befehl gelatcht, dafür braucht es einen externen
+  // Pulldown (siehe docs/HARDWARE.md).
+  setupPins();
+
   Serial.begin(115200);
   EEPROM.begin(EEPROM_SIZE);
 
@@ -1131,8 +1413,20 @@ void setup() {
   analogReadResolution(12);
 
   // SPIFFS
-  if (!SPIFFS.begin(true)) {
-    Serial.println("SPIFFS Mount Failed");
+  // begin(false): NICHT automatisch formatieren. Das `true` hier hätte beim
+  // ersten Mountfehler die Partition plattgemacht — und damit die
+  // Oberflächendateien endgültig gelöscht. Gewonnen wäre nichts: ein frisch
+  // formatiertes, leeres Dateisystem liefert genauso 404 wie ein kaputtes,
+  // nur ist der Inhalt dann auch weg. Beide Fälle heilt ohnehin nur
+  // `pio run -t uploadfs`.
+  if (!SPIFFS.begin(false)) {
+    // Ohne Dateisystem kommt die Seite zwar (das HTML steckt in der Firmware),
+    // aber ohne Stil und ohne JavaScript ist sie funktionslos. Das muss man
+    // am Gerät sehen können, nicht nur im Serial-Log.
+    spiffsOk = false;
+    currentStatus = STATUS_ERROR;
+    Serial.println(F("SPIFFS lässt sich nicht einbinden — Oberfläche fehlt."));
+    Serial.println(F("  Abhilfe: pio run -t uploadfs"));
   }
 
   // WLAN
@@ -1144,10 +1438,8 @@ void setup() {
   WiFi.persistent(false);
   connectToWiFi();
 
-  // Ausgänge
-  setupPins();
-
-  // Fernbedienung (BLE). Nach setupPins(), damit die erste Taste schalten kann.
+  // Fernbedienung (BLE). Die Ausgänge stehen schon seit dem Anfang von
+  // setup(), die erste Taste kann also sofort schalten.
   TlpBle::begin(onRemoteButton);
 
   // mDNS
@@ -1180,6 +1472,13 @@ void setup() {
   server.on("/remote/action", HTTP_POST, handleRemoteAction);
   server.begin();
 
+  // Einmal messen, BEVOR die erste LED-Szene gewählt wird. Sonst steht
+  // batteryPercent noch auf 0, der Zweig "Akku kritisch" hat hohe Priorität
+  // und die LED blinkt nach jedem Einschalten eine halbe Minute im
+  // Kritisch-Takt — bei vollem Akku, und ausgerechnet in der Bootphase,
+  // in der man die Muster für AP-Modus und Verbinden sehen möchte.
+  getBatteryStatus();
+
   // initiale LED-Szene wählen
   updateLedScene();
 }
@@ -1192,6 +1491,43 @@ void loop() {
 
   // Fernbedienung: Reconnect und Tastendrücke abarbeiten
   TlpBle::loop();
+
+  // Angemeldeter Neustart. Die Frist gibt der Antwort Zeit, den Socket zu
+  // verlassen; danach zuerst die Ausgänge abwerfen, damit keine Lampe über
+  // den Neustart hinweg brennt.
+  if (restartRequested && millis() - restartRequestedAt > 800) {
+    restartRequested = false;
+    Serial.println(F("[SYS] Neustart nach WLAN-Aenderung"));
+    applyStateMask(0);
+    blinkRestartPattern();        // hier ist Blockieren unschädlich
+    ESP.restart();
+  }
+
+  // Befund 22: WLAN-Verlust im Betrieb. Die Station versucht es dank
+  // setAutoReconnect selbst wieder; erst wenn das über WIFI_LOST_GRACE_MS
+  // nicht klappt, kommt der AP hoch. Vorher gab es diesen Weg gar nicht —
+  // fiel der Router aus, blieb currentStatus für immer auf WIFI_CONNECTED
+  // und es gab keinen Bedienweg mehr.
+  if (!isAPMode() && currentStatus == STATUS_WIFI_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED) {
+      staLostSince = 0;
+    } else {
+      if (staLostSince == 0) {
+        staLostSince = millis();
+        Serial.println(F("[WLAN] Verbindung verloren, warte auf Rückkehr"));
+      } else if (millis() - staLostSince > WIFI_LOST_GRACE_MS) {
+        Serial.println(F("[WLAN] bleibt weg — schalte auf Access Point um"));
+        // Dieselbe Reihenfolge wie im Fehlerpfad von connectToWiFi():
+        // Station stilllegen, sonst reisst sie den AP vom Kanal.
+        WiFi.setAutoReconnect(false);
+        WiFi.disconnect(false, false);
+        WiFi.mode(WIFI_AP);
+        delay(100);
+        setupAccessPoint();
+        staLostSince = 0;
+      }
+    }
+  }
 
   // Batterieschutz: nach Ruhezeit in den Tiefschlaf. Geprueft wird auch,
   // wenn nichts brennt — gerade der vergessene Leerlauf ist der teure Fall.

@@ -45,6 +45,12 @@ jobs:
       - name: PlatformIO installieren
         run: pip install --upgrade platformio
 
+      # Sperre vor dem Bauen: was hier veröffentlicht wird, ist über
+      # tlp.i-rensen.de sofort flashbar. Ein Regress in der Tastenerkennung
+      # würde sonst ungeprüft als "latest" auf die Geräte gelangen.
+      - name: Decoder-Test
+        run: pio test -e native
+
       - name: Firmware bauen
         run: pio run -e lolin32
 

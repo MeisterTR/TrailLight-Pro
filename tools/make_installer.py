@@ -47,6 +47,42 @@ def read_ini(project):
     return ini, section
 
 
+def framework_dirs():
+    """Alle Framework-Pakete, deterministisch sortiert.
+
+    PLATFORMIO_CORE_DIR ist NICHT das Paketverzeichnis -- darunter liegen
+    packages/, platforms/ und penv/. Wer die Suche direkt auf den Core-Dir
+    ansetzt, findet nichts, sobald PlatformIO nicht unter ~/.platformio liegt.
+
+    Die Sortierung entscheidet bei mehreren installierten Frameworks. Ohne
+    sie haengt das Ergebnis an der Reihenfolge von os.listdir.
+    """
+    roots = []
+    pkgs = os.environ.get("PLATFORMIO_PACKAGES_DIR", "")
+    if pkgs:
+        roots.append(pkgs)
+    core = os.environ.get("PLATFORMIO_CORE_DIR", "")
+    if core:
+        roots.append(os.path.join(core, "packages"))
+    roots.append(os.path.expanduser("~/.platformio/packages"))
+
+    found = []
+    seen = set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        # Normalisieren, sonst gelten "a/packages" und "a\packages" als zwei
+        # verschiedene Verzeichnisse und jedes Paket taucht doppelt auf.
+        root = os.path.normcase(os.path.abspath(root))
+        if root in seen:
+            continue
+        seen.add(root)
+        for pkg in sorted(os.listdir(root)):
+            if pkg.startswith("framework-arduinoespressif32"):
+                found.append(os.path.join(root, pkg))
+    return found
+
+
 def find_partition_csv(project, ini, section):
     """Findet die Partitions-CSV: erst im Projekt, dann im Framework."""
     name = "default.csv"
@@ -57,14 +93,8 @@ def find_partition_csv(project, ini, section):
         os.path.join(project, name),
         os.path.join(project, "boards", name),
     ]
-    for root in (os.path.expanduser("~/.platformio/packages"),
-                 os.environ.get("PLATFORMIO_CORE_DIR", "")):
-        if not root or not os.path.isdir(root):
-            continue
-        for pkg in os.listdir(root):
-            if pkg.startswith("framework-arduinoespressif32"):
-                candidates.append(
-                    os.path.join(root, pkg, "tools", "partitions", name))
+    for fw in framework_dirs():
+        candidates.append(os.path.join(fw, "tools", "partitions", name))
 
     for path in candidates:
         if path and os.path.isfile(path):
@@ -97,16 +127,10 @@ def parse_partitions(csv_path):
 
 
 def find_boot_app0():
-    for root in (os.path.expanduser("~/.platformio/packages"),
-                 os.environ.get("PLATFORMIO_CORE_DIR", "")):
-        if not root or not os.path.isdir(root):
-            continue
-        for pkg in os.listdir(root):
-            if pkg.startswith("framework-arduinoespressif32"):
-                path = os.path.join(root, pkg, "tools", "partitions",
-                                    "boot_app0.bin")
-                if os.path.isfile(path):
-                    return path
+    for fw in framework_dirs():
+        path = os.path.join(fw, "tools", "partitions", "boot_app0.bin")
+        if os.path.isfile(path):
+            return path
     return None
 
 

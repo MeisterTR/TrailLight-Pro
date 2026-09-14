@@ -1,8 +1,6 @@
 // script.js
 document.addEventListener('DOMContentLoaded', function() {
   // Initialisierung und Event-Listener
-  initMaterialInputs();
-  setupRippleEffects();
   setupModalCloseHandlers();
   initFullscreen();
   
@@ -16,45 +14,60 @@ document.addEventListener('DOMContentLoaded', function() {
   setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);
 });
 
-// Den Fokus faerbt jetzt das Stylesheet (.mdc-text-field__input:focus).
-// Die frueheren Inline-Styles ueberschrieben das nur und liessen sich
-// danach nicht mehr sauber zuruecknehmen.
-function initMaterialInputs() {}
+// setupRippleEffects() ist ersatzlos entfallen: die Klasse `ripple` kommt in
+// keinem der Stylesheets vor, es war also nie etwas zu sehen. Zugleich hing
+// die Funktion bei jedem Oeffnen der Einstellungen neue Listener an dieselben
+// Knoepfe -- nach zehnmaligem Oeffnen erzeugte ein Klick zehn Spans.
 
-function setupRippleEffects() {
-  document.querySelectorAll('.mdc-button').forEach(button => {
-    button.addEventListener('click', function(e) {
-      const ripple = document.createElement('span');
-      ripple.classList.add('ripple');
-      this.appendChild(ripple);
-      
-      const x = e.clientX - e.target.getBoundingClientRect().left;
-      const y = e.clientY - e.target.getBoundingClientRect().top;
-      
-      ripple.style.left = `${x}px`;
-      ripple.style.top = `${y}px`;
-      
-      setTimeout(() => ripple.remove(), 500);
-    });
-  });
+// Dialoge ein- und ausblenden, immer ueber diese beiden Funktionen.
+// Das Backdrop liegt darunter und faengt Klicks ab -- ohne es ging ein Tipp
+// neben den Dialog durch und konnte bei gescrollter Seite einen
+// Leuchten-Knopf treffen. Der fruehere Vergleich `event.target == modal`
+// traf praktisch nie zu, weil .modal der zentrierte Kasten ist und kein
+// bildschirmfuellendes Overlay.
+function showModal(id) {
+  const m = document.getElementById(id);
+  if (m) m.style.display = 'block';
+  updateBackdrop();
+}
+
+function hideModal(id) {
+  const m = document.getElementById(id);
+  if (m) m.style.display = 'none';
+  updateBackdrop();
+}
+
+function updateBackdrop() {
+  const bd = document.getElementById('modalBackdrop');
+  if (!bd) return;
+  const offen = Array.prototype.some.call(
+    document.querySelectorAll('.modal'), m => m.style.display === 'block');
+  bd.style.display = offen ? 'block' : 'none';
 }
 
 function setupModalCloseHandlers() {
-  window.onclick = function(event) {
-    const modal = document.getElementById("settingsModal");
-    if (event.target == modal) {
-      closeModal();
+  const bd = document.getElementById('modalBackdrop');
+  if (!bd) return;
+  bd.addEventListener('click', function () {
+    // Von oben nach unten: Geraetesuche und WLAN-Liste liegen ueber den
+    // Einstellungen, die muessen zuerst weichen.
+    for (const id of ['bleModal', 'wifiModal', 'warningModal', 'settingsModal']) {
+      const m = document.getElementById(id);
+      if (m && m.style.display === 'block') {
+        if (id === 'settingsModal') closeModal(); else hideModal(id);
+        return;
+      }
     }
-  }
+  });
 }
 
 function showPowerWarning(currentPower) {
   document.getElementById("powerValue").textContent = currentPower;
-  document.getElementById("warningModal").style.display = "block";
+  showModal('warningModal');
 }
 
 function closeWarningModal() {
-  document.getElementById("warningModal").style.display = "none";
+  hideModal('warningModal');
 }
 
 // Ein Zustand, eine Schreibweise -- Handschaltung und Testlauf sehen gleich
@@ -88,30 +101,6 @@ function togglePin(id) {
     });
 }
 
-function openWiFiSettings() {
-  document.getElementById("wifiModal").style.display = "block";
-}
-
-function saveWiFiSettings() {
-  const ssid = document.getElementById("wifiSsid").value;
-  const password = document.getElementById("wifiPassword").value;
-  
-  fetch("/savewifi", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: "ssid=" + encodeURIComponent(ssid) + "&password=" + encodeURIComponent(password)
-  })
-  .then(response => {
-    if (response.ok) {
-      alert("WiFi-Daten gespeichert. Gerät startet neu...");
-    } else {
-      alert("Fehler beim Speichern!");
-    }
-  });
-}
-
 function loadStatus() {
   fetch("/status")
     .then(response => response.json())
@@ -127,36 +116,35 @@ function updateStatus() {
     .then(response => response.json())
     .then(data => {
       const percent = data.percent;
-      const voltage = data.voltage;
-      
+
       const batteryContainer = document.getElementById("batteryContainer");
       const batteryLevel = document.getElementById("batteryLevel");
       const batteryPercent = document.getElementById("batteryPercent");
-      
+
       batteryLevel.style.width = `${percent}%`;
       batteryPercent.textContent = `${Math.round(percent)}%`;
-      
-      if (percent < 20) {
-        batteryContainer.classList.add('battery-low');
-      } else {
-        batteryContainer.classList.remove('battery-low');
-      }
-      
-      updateBatteryChip(percent, voltage);
+
+      // Der Zustand kommt fertig vom Geraet. Frueher entschied hier eine
+      // Prozentschwelle, im Chip darunter eine Rohspannungsschwelle und in
+      // der LED eine dritte — das Geraet konnte gleichzeitig "Warnung" und
+      // "alles gut" melden.
+      batteryContainer.classList.toggle('battery-low', data.state !== 'ok');
+
+      updateBatteryChip(data.state, data.volts);
     });
 }
 
-function updateBatteryChip(percent, voltage) {
+// state: 'ok' | 'low' | 'critical' -- kommt vom Geraet, wird hier nur noch
+// in Farben uebersetzt. volts ist die fertige Akkuspannung; der Teilerfaktor
+// steht ausschliesslich in der Firmware (BATTERY_DIVIDER).
+function updateBatteryChip(state, volts) {
   const batteryChip = document.querySelector(".mdc-chip.battery-chip");
   if (!batteryChip) return;
-  
-  // Das Sprite hat ein Batteriesymbol; den Ladezustand traegt die Farbe.
-  // (Frueher wurde hier der Name einer Icon-Ligatur gesetzt — das <i> gibt
-  // es nicht mehr, der Zugriff waere ins Leere gelaufen.)
+
   let bgColor, iconColor;
-  if (voltage < 1.5) {
+  if (state === 'critical') {
     bgColor = "var(--danger-bg)"; iconColor = "var(--danger)";
-  } else if (voltage < 1.8) {
+  } else if (state === 'low') {
     bgColor = "var(--warn-bg)";   iconColor = "var(--warn)";
   } else {
     bgColor = "var(--ok-bg)";     iconColor = "var(--ok)";
@@ -164,18 +152,19 @@ function updateBatteryChip(percent, voltage) {
 
   batteryChip.style.backgroundColor = bgColor;
   batteryChip.querySelector(".mdc-chip__icon").style.color = iconColor;
-  batteryChip.querySelector(".mdc-chip__text").textContent = `${(voltage * 6).toFixed(2)}V`;
+  batteryChip.querySelector(".mdc-chip__text").textContent =
+    (typeof volts === 'number' ? volts.toFixed(2) : '--') + 'V';
 }
 
 function openSettings() {
   vibrate(30);
-  document.getElementById("settingsModal").style.display = "block";
+  showModal('settingsModal');
   loadRemoteConfig();
   startRemotePolling();
 }
 
 function closeModal() {
-  document.getElementById("settingsModal").style.display = "none";
+  hideModal('settingsModal');
   stopRemotePolling();
 }
 
@@ -284,6 +273,28 @@ function setTestLabel(text) {
   if (el) el.textContent = text;
 }
 
+// Schaltet einen Ausgang und wertet die Antwort aus. Die vier Stellen im
+// Testlauf warfen sie frueher weg -- lehnte der ESP wegen der
+// Leistungsgrenze ab, malte der Testlauf die Lampe trotzdem als an und
+// verschluckte die Warnung, die beim Handschalten erscheint.
+// Liefert ein Promise, damit der Start auf das Abschalten warten kann.
+function setPin(i, on) {
+  return fetch("/toggle?pin=" + i + "&state=" + (on ? 1 : 0))
+    .then(r => r.json())
+    .then(data => {
+      const btn = document.getElementById("btn" + i);
+      if (data.status === "error") {
+        setLampState(btn, false);
+        showPowerWarning(data.currentPower);
+        return false;
+      }
+      setLampState(btn, data.state == 1);
+      if (data.shed) showConfirmationNotice(data.shed + " abgeschaltet (Leistungsgrenze)");
+      return data.state == 1;
+    })
+    .catch(() => false);
+}
+
 function startTestMode() {
   if (testTimer) { stopTestMode(); return; }   // laeuft schon -> abbrechen
   vibrate(50);
@@ -296,49 +307,47 @@ function startTestMode() {
   setTestLabel("Stoppen");
   setTestProgress(100);
 
-  // Alles aus, damit der Lauf von einem definierten Zustand startet.
-  for (let i = 0; i < lamps; i++) {
-    fetch("/toggle?pin=" + i + "&state=0");
-    setLampState(document.getElementById("btn" + i), false);
-  }
+  // Erst alles aus -- und darauf WARTEN. Ohne das konnte das state=0 fuer
+  // Pin 0 nach dessen state=1 eintreffen: die erste Leuchte blieb drei
+  // Sekunden dunkel, waehrend der Knopf sie als an anzeigte.
+  const alleAus = [];
+  for (let i = 0; i < lamps; i++) alleAus.push(setPin(i, false));
 
-  const total = duration * lamps;
-  let remaining = total;
-  let index = 0;
-  testPin = null;
+  Promise.all(alleAus).then(() => {
+    if (!btn.classList.contains("running")) return;   // zwischendurch gestoppt
 
-  const activateNext = () => {
-    if (testPin !== null) {
-      fetch("/toggle?pin=" + testPin + "&state=0");
-      setLampState(document.getElementById("btn" + testPin), false);
-      testPin = null;
-    }
-    if (index >= lamps) { stopTestMode(); return; }
+    const total = duration * lamps;
+    let remaining = total;
+    let index = 0;
+    testPin = null;
 
-    testPin = index++;
-    const pin = testPin;
-    fetch("/toggle?pin=" + pin + "&state=1").then(() => {
-      vibrate(50);
-      setLampState(document.getElementById("btn" + pin), true);
-    });
-  };
+    const activateNext = () => {
+      if (testPin !== null) {
+        setPin(testPin, false);
+        testPin = null;
+      }
+      if (index >= lamps) { stopTestMode(); return; }
 
-  activateNext();
+      testPin = index++;
+      setPin(testPin, true).then(() => vibrate(50));
+    };
 
-  testTimer = setInterval(() => {
-    remaining--;
-    setTestProgress((remaining / total) * 100);
-    if (remaining <= 0) { stopTestMode(); return; }
-    if (remaining % duration === 0) activateNext();
-  }, 1000);
+    activateNext();
+
+    testTimer = setInterval(() => {
+      remaining--;
+      setTestProgress((remaining / total) * 100);
+      if (remaining <= 0) { stopTestMode(); return; }
+      if (remaining % duration === 0) activateNext();
+    }, 1000);
+  });
 }
 
 function stopTestMode() {
   if (testTimer) { clearInterval(testTimer); testTimer = null; }
 
   if (testPin !== null) {
-    fetch("/toggle?pin=" + testPin + "&state=0");
-    setLampState(document.getElementById("btn" + testPin), false);
+    setPin(testPin, false);
     testPin = null;
   }
 
@@ -350,7 +359,7 @@ function stopTestMode() {
 }
 
 function scanWifiNetworks() {
-  document.getElementById('wifiModal').style.display = 'block';
+  showModal('wifiModal');
   document.getElementById('wifiList').innerHTML =
     '<p style="text-align:center;color:var(--muted);">Suche läuft …</p>';
   if (wifiScanTimer) clearInterval(wifiScanTimer);
@@ -416,7 +425,7 @@ function renderWifiList(networks) {
           if (!network.encrypted) {
             document.getElementById('wifiPassword').value = '';
           }
-          document.getElementById('wifiModal').style.display = 'none';
+          hideModal('wifiModal');
         };
         
         item.appendChild(ssid);
@@ -435,6 +444,10 @@ function renderWifiList(networks) {
 let remoteCfg = null;
 let remotePollTimer = null;
 let bleScanTimer = null;
+// Gehoert zum WLAN-Scan weiter oben. Fehlte diese Zeile, warf schon der
+// Lesezugriff in scanWifiNetworks() einen ReferenceError -- der Scan war
+// wortlos tot, der Dialog blieb auf "Suche laeuft ..." stehen.
+let wifiScanTimer = null;
 
 function startRemotePolling() {
   stopRemotePolling();
@@ -537,11 +550,11 @@ function renderRemoteSection(cfg) {
       '<input type="checkbox" id="remoteEnabled"' + (cfg.enabled ? ' checked' : '') +
       ' style="width:20px;height:20px;">Fernbedienung aktiv</label>' +
     '<div style="text-align:center;font-size:14px;margin-bottom:12px;">' +
-      'Gerät: <b id="remoteDeviceLabel">' + remoteDeviceLabel(cfg) + '</b>' +
+      'Gerät: <b id="remoteDeviceLabel"></b>' +
     '</div>' +
-    '<input type="hidden" id="remoteMac" value="' + (cfg.mac || '') + '">' +
-    '<input type="hidden" id="remoteType" value="' + cfg.type + '">' +
-    '<input type="hidden" id="remoteName" value="' + (cfg.name || '') + '">' +
+    '<input type="hidden" id="remoteMac">' +
+    '<input type="hidden" id="remoteType">' +
+    '<input type="hidden" id="remoteName">' +
     '<div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-bottom:18px;">' +
       '<button class="mdc-button" style="flex:1 1 45%;" onclick="openBleScan()">' +
         '<span class="mdc-button__label">Suchen</span></button>' +
@@ -557,9 +570,15 @@ function renderRemoteSection(cfg) {
     '<button class="mdc-button primary" onclick="saveRemoteSettings()">' +
       '<span class="mdc-button__label">Fernbedienung speichern</span></button>';
 
+  // Alles, was vom gekoppelten Geraet stammt, erst nach dem Aufbau setzen --
+  // ueber textContent bzw. .value, nie als Teil der innerHTML-Vorlage.
+  document.getElementById('remoteDeviceLabel').textContent = remoteDeviceLabel(cfg);
+  document.getElementById('remoteMac').value  = cfg.mac || '';
+  document.getElementById('remoteType').value = cfg.type;
+  document.getElementById('remoteName').value = cfg.name || '';
+
   applyRemoteStatusChip(document.getElementById('remoteStatusChip'), cfg);
   updateRemoteStatus();
-  setupRippleEffects();
 }
 
 function remoteDeviceLabel(cfg) {
@@ -607,7 +626,7 @@ function saveRemoteSettings() {
 }
 
 function openBleScan() {
-  document.getElementById('bleModal').style.display = 'block';
+  showModal('bleModal');
   document.getElementById('bleList').innerHTML =
     '<p style="text-align:center;color:var(--muted);">Noch nicht gesucht.</p>';
 }
@@ -655,11 +674,23 @@ function renderBleList(devices) {
     item.style.cssText = 'padding:10px;border-bottom:1px solid var(--line);display:flex;' +
                          'justify-content:space-between;align-items:center;gap:8px;';
 
+    // Name und MAC kommen von einem fremden Geraet in Funkreichweite und
+    // gehen deshalb ueber textContent ins DOM, nie ueber innerHTML: ein
+    // Geraetename wie <svg onload=...> wuerde sonst hier ausgefuehrt --
+    // im selben Dokument, in dem das WLAN-Passwort im value-Attribut steht.
     const label = document.createElement('div');
     label.style.cssText = 'flex:1;min-width:0;';
-    label.innerHTML = '<div style="font-size:14px;">' + (dev.hid ? '🎮 ' : '') +
-                      (dev.name || '(ohne Namen)') + '</div>' +
-                      '<div style="font-size:11px;color:var(--muted);">' + dev.mac + '</div>';
+
+    const nameRow = document.createElement('div');
+    nameRow.style.fontSize = '14px';
+    nameRow.textContent = (dev.hid ? '🎮 ' : '') + (dev.name || '(ohne Namen)');
+
+    const macRow = document.createElement('div');
+    macRow.style.cssText = 'font-size:11px;color:var(--muted);';
+    macRow.textContent = dev.mac;
+
+    label.appendChild(nameRow);
+    label.appendChild(macRow);
 
     const strength = document.createElement('span');
     strength.style.color = dev.rssi > -70 ? 'var(--ok)' : dev.rssi > -85 ? 'var(--warn)' : 'var(--danger)';
@@ -677,7 +708,7 @@ function renderBleList(devices) {
       document.getElementById('remoteEnabled').checked = true;
       document.getElementById('remoteDeviceLabel').textContent =
         remoteDeviceLabel({ mac: dev.mac, name: dev.name });
-      document.getElementById('bleModal').style.display = 'none';
+      hideModal('bleModal');
       showConfirmationNotice('Gerät gewählt — noch speichern nicht vergessen');
     };
 

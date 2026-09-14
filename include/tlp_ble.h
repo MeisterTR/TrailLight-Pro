@@ -25,7 +25,8 @@ void loop();
 
 /* --- Konfiguration ---------------------------------------------------- */
 bool    isEnabled();
-bool    hasAddress();
+/* hasAddress() entfiel: oeffentliche API ohne Aufrufer. Wer wissen will,
+ * ob ein Geraet eingetragen ist, fragt addressString() auf Leere ab.      */
 String  addressString();        /* "aa:bb:cc:dd:ee:ff" oder "" */
 uint8_t addressType();
 String  remoteName();
@@ -35,7 +36,11 @@ uint8_t mappingFor(TlpButton button);
 
 /* Uebernimmt Belegung + Geraet und schreibt ins EEPROM. mapping zeigt auf
  * TLP_BUTTON_COUNT Aktions-IDs in Enum-Reihenfolge.                       */
-void    applyConfig(bool enabled, const String& mac, uint8_t addrType,
+/* Liefert false, wenn die MAC nicht verwertbar war. Die uebrige
+ * Konfiguration wird trotzdem uebernommen; das bisherige Geraet bleibt
+ * dann unveraendert stehen, statt durch eine halbe Adresse ersetzt zu
+ * werden.                                                                */
+bool    applyConfig(bool enabled, const String& mac, uint8_t addrType,
                     const String& name, const uint8_t* mapping);
 
 /* --- Status ------------------------------------------------------------ */

@@ -2,18 +2,21 @@
 
 #include <EEPROM.h>
 #include <NimBLEDevice.h>
+#include "tlp_eeprom.h"
 
-// ======================= EEPROM-Layout (ab 110, s. main.cpp) =============
-#define EEPROM_SIZE          512
-#define RM_MAGIC_ADDR        110      // 1  Byte
-#define RM_MAGIC_VALUE       0x57
-#define RM_ENABLED_ADDR      111      // 1
-#define RM_HAVEADDR_ADDR     112      // 1
-#define RM_ADDRTYPE_ADDR     113      // 1
-#define RM_MAC_ADDR          114      // 6  -> 114..119
-#define RM_MAP_ADDR          120      // 7  -> 120..126
-#define RM_NAME_ADDR         128      // 24 -> 128..151
-#define RM_NAME_LEN          24
+// ======================= EEPROM-Layout ==================================
+// Die Adressen stehen in include/tlp_eeprom.h, gemeinsam mit denen aus
+// main.cpp. Dort faengt der Compiler auch Ueberlappungen ab.
+#define EEPROM_SIZE          TLP_EE_SIZE
+#define RM_MAGIC_ADDR        TLP_EE_RM_MAGIC
+#define RM_MAGIC_VALUE       TLP_EE_RM_MAGIC_VALUE
+#define RM_ENABLED_ADDR      TLP_EE_RM_ENABLED
+#define RM_HAVEADDR_ADDR     TLP_EE_RM_HAVEADDR
+#define RM_ADDRTYPE_ADDR     TLP_EE_RM_ADDRTYPE
+#define RM_MAC_ADDR          TLP_EE_RM_MAC
+#define RM_MAP_ADDR          TLP_EE_RM_MAP
+#define RM_NAME_ADDR         TLP_EE_RM_NAME
+#define RM_NAME_LEN          TLP_EE_RM_NAME_LEN
 
 // ======================= HID-UUIDs ======================================
 static const NimBLEUUID SVC_HID    ((uint16_t)0x1812);
@@ -56,6 +59,8 @@ static volatile bool g_wantConnect    = false;
 static volatile bool g_wantDisconnect = false;   // Nutzer will trennen
 static volatile bool g_wantRelink     = false;   // Geraet gewechselt: neu aufbauen
 static volatile bool g_wantForget     = false;
+static volatile bool g_wantScan       = false;   // Scan aus dem Webtask gewuenscht
+static volatile bool g_wantDecReset   = false;   // Decoder im Host-Task zuruecksetzen
 static volatile bool g_scanRunning    = false;
 static volatile bool g_scanDone       = false;
 static uint8_t       g_scanSeconds    = 6;
@@ -66,6 +71,29 @@ static unsigned long g_retryDelay  = RECONNECT_MIN_MS;
 static unsigned long g_lastPress   = 0;
 static TlpButton     g_lastButton  = TLP_NONE;
 static bool          g_autoConnect = false;   // nach "trennen" aus, bis "verbinden"
+
+/* --- Wunschpuffer fuer die Konfiguration -------------------------------
+ * Der Header sagt zu, dass Webhandler nur Wuensche setzen. applyConfig()
+ * war der einzige Pfad, der direkt schrieb -- aus dem AsyncTCP-Task, in
+ * denselben g_cfg, den loop() gerade liest. Stand loop() zwischen Pruefung
+ * und cfgAddress(), verband es gegen eine halb ueberschriebene Adresse;
+ * ein Tastendruck im Moment des Speicherns loeste eine Mischung aus alter
+ * und neuer Belegung aus. Zusaetzlich lief saveConfig() mit EEPROM.commit()
+ * auf dem 4096-Byte-Stack des Webtasks.
+ * Jetzt prueft der Webtask nur und legt das Ergebnis hier ab.            */
+struct PendingCfg {
+  bool    enabled     = false;
+  bool    applyAddr   = false;   /* Adresse und Name uebernehmen?        */
+  bool    haveAddr    = false;
+  uint8_t addrType    = BLE_ADDR_PUBLIC;
+  uint8_t mac[6]      = { 0, 0, 0, 0, 0, 0 };
+  char    name[RM_NAME_LEN + 1] = { 0 };
+  bool    haveMapping = false;
+  uint8_t map[TLP_BUTTON_COUNT] = { 0 };
+};
+static PendingCfg   g_pending;
+static volatile bool g_wantApply = false;
+static portMUX_TYPE  g_cfgMux    = portMUX_INITIALIZER_UNLOCKED;
 
 // --- Tastenqueue: der Host-Task schreibt, loop() liest ------------------
 #define BTN_QUEUE_LEN 8
@@ -106,7 +134,25 @@ struct ScanEntry {
   bool    hid;
 };
 static ScanEntry g_scan[SCAN_MAX];
-static uint8_t   g_scanCount = 0;
+
+/* Geschrieben vom NimBLE-Host-Task, gelesen vom AsyncTCP-Task, zurueckgesetzt
+ * aus loop(). Nur der Zaehler braucht Schutz: Eintraege werden ausschliesslich
+ * angehaengt und erst VOLLSTAENDIG gefuellt, bevor der Zaehler steigt. Wer
+ * unter dem Mutex eine Zahl n liest, sieht damit garantiert n fertige
+ * Eintraege -- lange Sperren beim JSON-Bauen sind so nicht noetig.
+ * Frueher war der Zaehler nicht einmal volatile: ein Poll konnte die Luecke
+ * zwischen strncpy und g_scanCount++ treffen und einen halb beschriebenen
+ * Eintrag als rohes JSON an den Browser schicken.                          */
+static volatile uint8_t g_scanCount = 0;
+static portMUX_TYPE     g_scanMux   = portMUX_INITIALIZER_UNLOCKED;
+
+static uint8_t scanCountSnapshot()
+{
+  portENTER_CRITICAL(&g_scanMux);
+  uint8_t n = g_scanCount;
+  portEXIT_CRITICAL(&g_scanMux);
+  return n;
+}
 
 // ======================= EEPROM ========================================
 static void saveConfig()
@@ -157,15 +203,28 @@ static void loadConfig()
 // ======================= Hilfen ========================================
 static bool parseMac(const String& s, uint8_t out[6])
 {
+  /* Genau "aa:bb:cc:dd:ee:ff": 17 Zeichen, Doppelpunkte an festen Stellen.
+   * Ohne diese Pruefung schluckt %x auch "ffff" — die Umwandlung ist gierig
+   * und kennt keine Feldbreite.                                           */
+  if (s.length() != 17) return false;
+  for (int i = 2; i < 17; i += 3) if (s[i] != ':') return false;
+
   unsigned int vals[6];
   if (sscanf(s.c_str(), "%x:%x:%x:%x:%x:%x",
              &vals[0], &vals[1], &vals[2], &vals[3], &vals[4], &vals[5]) != 6) {
     return false;
   }
+
+  /* Erst vollstaendig pruefen, dann schreiben. Frueher ging die Schleife
+   * direkt auf g_cfg.mac los und hinterliess bei ungueltiger Eingabe eine
+   * halb ueberschriebene Adresse, die saveConfig() dauerhaft festhielt —
+   * das Geraet verband danach gegen eine Phantomadresse.                  */
+  uint8_t tmp[6];
   for (int i = 0; i < 6; i++) {
     if (vals[i] > 255) return false;
-    out[i] = (uint8_t)vals[i];
+    tmp[i] = (uint8_t)vals[i];
   }
+  memcpy(out, tmp, sizeof(tmp));
   return true;
 }
 
@@ -184,9 +243,16 @@ static void copyName(char* dst, size_t dstLen, const std::string& src)
   memset(dst, 0, dstLen);
   size_t n = src.length();
   if (n > dstLen - 1) n = dstLen - 1;
+  /* Der Name kommt von einem fremden Geraet in Funkreichweite. Neben den
+   * JSON-kritischen Zeichen fliegen auch spitze Klammern raus: der Name
+   * landet in der Oberflaeche, und dort steht im selben Dokument das
+   * WLAN-Passwort. Die Oberflaeche setzt ihn zusaetzlich ueber textContent
+   * ins DOM -- doppelt gemoppelt ist hier richtig.                        */
   for (size_t i = 0; i < n; i++) {
     char c = src[i];
-    dst[i] = (c >= 32 && c <= 126 && c != '"' && c != '\\') ? c : '?';
+    bool ok = (c >= 32 && c <= 126)
+              && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&';
+    dst[i] = ok ? c : '?';
   }
 }
 
@@ -202,7 +268,12 @@ static uint8_t idForHandle(uint16_t h)
 static void onReport(NimBLERemoteCharacteristic* pChr,
                      uint8_t* d, size_t len, bool isNotify)
 {
-  TlpButton b = g_decoder.feed(idForHandle(pChr->getHandle()), d, len);
+  /* Einziger Zugriff auf den Decoder, und er liegt im Host-Task. */
+  if (g_wantDecReset) {
+    g_wantDecReset = false;
+    g_decoder.reset();
+  }
+  TlpButton b = g_decoder.feed(idForHandle(pChr->getHandle()), d, len, millis());
   if (b != TLP_NONE) queueButton(b);
 }
 
@@ -229,19 +300,26 @@ static ClientCallbacks g_clientCallbacks;
 
 class ScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
   void onResult(NimBLEAdvertisedDevice* dev) {
-    if (g_scanCount >= SCAN_MAX) return;
+    uint8_t n = scanCountSnapshot();
+    if (n >= SCAN_MAX) return;
+
     std::string mac = dev->getAddress().toString();
-    for (uint8_t i = 0; i < g_scanCount; i++) {
+    for (uint8_t i = 0; i < n; i++) {
       if (strcmp(g_scan[i].mac, mac.c_str()) == 0) return;   // Dublette
     }
-    ScanEntry& e = g_scan[g_scanCount];
+
+    ScanEntry& e = g_scan[n];
     strncpy(e.mac, mac.c_str(), sizeof(e.mac) - 1);
     e.mac[sizeof(e.mac) - 1] = 0;
     copyName(e.name, sizeof(e.name), dev->haveName() ? dev->getName() : std::string(""));
     e.rssi     = dev->getRSSI();
     e.addrType = dev->getAddress().getType();
     e.hid      = dev->isAdvertisingService(SVC_HID);
-    g_scanCount++;
+
+    /* Erst jetzt sichtbar machen. */
+    portENTER_CRITICAL(&g_scanMux);
+    g_scanCount = (uint8_t)(n + 1);
+    portEXIT_CRITICAL(&g_scanMux);
   }
 };
 static ScanCallbacks g_scanCallbacks;
@@ -279,7 +357,11 @@ static bool subscribeRemote(NimBLEClient* client)
   if (pMode) { uint8_t m = 0x01; pMode->writeValue(&m, 1, false); }
 
   memset(g_handle, 0, sizeof(g_handle));
-  g_decoder.reset();
+  /* NICHT hier zuruecksetzen: subscribeRemote laeuft im loop()-Task,
+   * waehrend der Host-Task auf dem anderen Kern weiter einspeist. Der
+   * Wunsch wird nur gesetzt, ausgefuehrt wird er beim naechsten Report --
+   * also genau dort, wo auch feed() laeuft.                              */
+  g_wantDecReset = true;
 
   std::vector<NimBLERemoteCharacteristic*>* chrs = pHid->getCharacteristics(true);
   int n = 0;
@@ -361,8 +443,15 @@ static void doConnect()
 
   /* HID liefert Reports nur ueber eine verschluesselte Verbindung. */
   if (!g_client->secureConnection()) {
-    Serial.printf("[BLE] Pairing fehlgeschlagen (rc=%d) - Bonds loeschen, "
-                  "Remote neu koppeln\n", g_client->getLastError());
+    /* Derselbe Rueckzieh-Abstand wie im Connect-Fehlerpfad. Passt das
+     * Bonding nicht mehr, gelingt connect() jedes Mal und nur das Pairing
+     * scheitert — ohne Verdopplung liefe das alle 5 s mit vollem
+     * Verbindungsaufbau, der den loop() ein bis zwei Sekunden blockiert.  */
+    g_retryDelay *= 2;
+    if (g_retryDelay > RECONNECT_MAX_MS) g_retryDelay = RECONNECT_MAX_MS;
+    Serial.printf("[BLE] Pairing fehlgeschlagen (rc=%d) - Kopplung loeschen und "
+                  "neu koppeln; naechster Versuch in %lu s\n",
+                  g_client->getLastError(), g_retryDelay / 1000);
     g_client->disconnect();
     return;
   }
@@ -404,12 +493,63 @@ void begin(ButtonHandler handler)
 
 void loop()
 {
+  /* 0. Gespeicherte Konfiguration uebernehmen. Muss vor den uebrigen
+   *    Wuenschen stehen, weil sie g_wantRelink/g_wantDisconnect setzt. */
+  if (g_wantApply) {
+    PendingCfg p;
+    portENTER_CRITICAL(&g_cfgMux);
+    p = g_pending;
+    g_wantApply = false;
+    portEXIT_CRITICAL(&g_cfgMux);
+
+    const bool oldHave = g_cfg.haveAddr;
+    uint8_t    oldMac[6];
+    memcpy(oldMac, g_cfg.mac, sizeof(oldMac));
+
+    g_cfg.enabled = p.enabled;
+    if (p.applyAddr) {
+      g_cfg.haveAddr = p.haveAddr;
+      g_cfg.addrType = p.addrType;
+      memcpy(g_cfg.mac,  p.mac,  sizeof(g_cfg.mac));
+      memcpy(g_cfg.name, p.name, sizeof(g_cfg.name));
+    }
+    if (p.haveMapping) {
+      memcpy(g_cfg.map, p.map, sizeof(g_cfg.map));
+    }
+
+    saveConfig();                  /* EEPROM-Schreiben gehoert hierher */
+
+    const bool addrChanged = (oldHave != g_cfg.haveAddr)
+                          || memcmp(oldMac, g_cfg.mac, sizeof(oldMac)) != 0;
+
+    if (!g_cfg.enabled) {
+      g_wantDisconnect = true;     /* abgeschaltet: alles stillegen */
+    } else {
+      if (addrChanged) g_wantRelink = true;
+      if (g_cfg.haveAddr) {
+        g_autoConnect = true;
+        g_lastTry     = 0;         /* beim naechsten Durchlauf gleich probieren */
+      }
+    }
+  }
+
   /* 1. Wuensche aus dem Webinterface abarbeiten. */
+  /* "Kopplung loeschen" heisst: das Geraet ist weg. Frueher fielen nur die
+   * Bonds, MAC und Auto-Reconnect blieben stehen — das Geraet verband sich
+   * nach kurzer Zeit erneut mit genau der entkoppelten Fernbedienung, und
+   * weil deren alter LTK nicht mehr passte, scheiterte das Pairing endlos. */
   if (g_wantForget) {
     g_wantForget = false;
     doDisconnect();
     NimBLEDevice::deleteAllBonds();
-    Serial.println(F("[BLE] Bonds geloescht"));
+
+    g_cfg.haveAddr = false;
+    memset(g_cfg.mac, 0, sizeof(g_cfg.mac));
+    memset(g_cfg.name, 0, sizeof(g_cfg.name));
+    g_autoConnect = false;
+    saveConfig();
+
+    Serial.println(F("[BLE] Bonds geloescht, Geraet vergessen"));
   }
   /* Trennen auf Wunsch des Nutzers: Auto-Reconnect bleibt aus, bis er
    * "Verbinden" drueckt.                                                  */
@@ -419,10 +559,17 @@ void loop()
     doDisconnect();
   }
   /* Geraet gewechselt: alte Verbindung loesen, aber den Auto-Reconnect
-   * stehen lassen — sonst verbindet sich nach dem Speichern nie etwas.    */
+   * stehen lassen — sonst verbindet sich nach dem Speichern nie etwas.
+   *
+   * Und danach SOFORT zurueck: disconnect() ist nur ein ble_gap_terminate,
+   * die Verbindung stirbt erst im Host-Task. Verbaende man im selben
+   * Durchlauf weiter, griffe unten noch isConnected() und trySubscribe()
+   * liefe auf der sterbenden Verbindung zum ALTEN Geraet — die neue
+   * Adresse waere nie probiert worden.                                     */
   if (g_wantRelink) {
     g_wantRelink = false;
     doDisconnect();
+    return;
   }
   if (g_wantConnect) {
     g_wantConnect = false;
@@ -432,10 +579,28 @@ void loop()
     doConnect();
   }
 
+  /* 2a. Scanwunsch aus dem Webinterface ausfuehren — hier, nicht dort:
+   *     der Start nimmt den NimBLE-Mutex und kann auf den Host-Task warten. */
+  if (g_wantScan && !g_scanRunning) {
+    g_wantScan = false;
+
+    portENTER_CRITICAL(&g_scanMux);
+    g_scanCount = 0;
+    portEXIT_CRITICAL(&g_scanMux);
+
+    g_scanRunning = true;
+    NimBLEScan* pScan = NimBLEDevice::getScan();
+    pScan->clearResults();
+    if (!pScan->start(g_scanSeconds, onScanComplete, false)) {
+      g_scanRunning = false;
+      Serial.println(F("[BLE] Scan-Start fehlgeschlagen"));
+    }
+  }
+
   /* 2. Scan fertig - die Liste hat der Callback schon gefuellt. */
   if (g_scanDone) {
     g_scanDone = false;
-    Serial.printf("[BLE] Scan fertig, %u Geraete\n", (unsigned)g_scanCount);
+    Serial.printf("[BLE] Scan fertig, %u Geraete\n", (unsigned)scanCountSnapshot());
   }
 
   /* 3. Auto-Reconnect. Die Remote schlaeft ein, das ist der Normalfall. */
@@ -458,7 +623,6 @@ void loop()
 }
 
 bool    isEnabled()   { return g_cfg.enabled; }
-bool    hasAddress()  { return g_cfg.haveAddr; }
 uint8_t addressType() { return g_cfg.addrType; }
 String  remoteName()  { return String(g_cfg.name); }
 
@@ -478,42 +642,41 @@ uint8_t mappingFor(TlpButton button)
   return g_cfg.map[button - 1];
 }
 
-void applyConfig(bool enabled, const String& mac, uint8_t addrType,
+bool applyConfig(bool enabled, const String& mac, uint8_t addrType,
                  const String& name, const uint8_t* mapping)
 {
-  bool    oldHave = g_cfg.haveAddr;
-  uint8_t oldMac[6];
-  memcpy(oldMac, g_cfg.mac, 6);
+  PendingCfg p;
+  bool macOk = true;
 
-  g_cfg.enabled = enabled;
+  p.enabled = enabled;
 
-  if (mac.length() >= 17 && parseMac(mac, g_cfg.mac)) {
-    g_cfg.haveAddr = true;
-    g_cfg.addrType = (addrType <= BLE_ADDR_RANDOM_ID) ? addrType : BLE_ADDR_PUBLIC;
-  } else if (mac.length() == 0) {
-    g_cfg.haveAddr = false;
-    memset(g_cfg.mac, 0, sizeof(g_cfg.mac));
+  if (mac.length() == 0) {
+    p.applyAddr = true;
+    p.haveAddr  = false;                    /* Geraet loeschen */
+  } else if (parseMac(mac, p.mac)) {
+    p.applyAddr = true;
+    p.haveAddr  = true;
+    p.addrType  = (addrType <= BLE_ADDR_RANDOM_ID) ? addrType : BLE_ADDR_PUBLIC;
+  } else {
+    macOk = false;                          /* altes Geraet bleibt stehen */
+    Serial.printf("[BLE] MAC verworfen: %s\n", mac.c_str());
   }
 
-  copyName(g_cfg.name, sizeof(g_cfg.name), std::string(name.c_str()));
+  /* Der Name gehoert zur Adresse. Wurde die verworfen, bleibt auch er
+   * stehen — sonst hiesse "Geraet unveraendert" nur die halbe Wahrheit. */
+  if (p.applyAddr) copyName(p.name, sizeof(p.name), std::string(name.c_str()));
 
   if (mapping) {
-    for (int i = 0; i < TLP_BUTTON_COUNT; i++) g_cfg.map[i] = mapping[i];
+    p.haveMapping = true;
+    for (int i = 0; i < TLP_BUTTON_COUNT; i++) p.map[i] = mapping[i];
   }
 
-  saveConfig();
+  portENTER_CRITICAL(&g_cfgMux);
+  g_pending   = p;
+  g_wantApply = true;
+  portEXIT_CRITICAL(&g_cfgMux);
 
-  bool addrChanged = (oldHave != g_cfg.haveAddr) || memcmp(oldMac, g_cfg.mac, 6) != 0;
-
-  if (!g_cfg.enabled) {
-    g_wantDisconnect = true;        /* abgeschaltet: alles stillegen */
-  } else {
-    if (addrChanged) g_wantRelink = true;
-    if (g_cfg.haveAddr) {
-      g_autoConnect = true;
-      g_lastTry     = 0;            /* beim naechsten loop() gleich versuchen */
-    }
-  }
+  return macOk;
 }
 
 bool isConnected()
@@ -535,27 +698,25 @@ String statusText()
 TlpButton     lastButton()    { return g_lastButton; }
 unsigned long lastButtonAge() { return g_lastPress ? (millis() - g_lastPress) : 0; }
 
+/* Nur den Wunsch setzen, wie requestConnect/Disconnect/Forget auch.
+ * Frueher startete diese Funktion den Scan direkt aus dem AsyncTCP-Task:
+ * sie nahm dabei den NimBLE-Mutex und wartete auf den Host-Task -- stand
+ * der gerade in einem Verbindungsaufbau, hing der Webserver bis zu vier
+ * Sekunden daran.                                                          */
 void requestScan(uint8_t seconds)
 {
-  if (g_scanRunning) return;
+  if (g_scanRunning || g_wantScan) return;
   g_scanSeconds = (seconds < 2) ? 2 : (seconds > 15 ? 15 : seconds);
-  g_scanCount   = 0;
-  g_scanRunning = true;
-
-  NimBLEScan* pScan = NimBLEDevice::getScan();
-  pScan->clearResults();
-  if (!pScan->start(g_scanSeconds, onScanComplete, false)) {
-    g_scanRunning = false;
-    Serial.println(F("[BLE] Scan-Start fehlgeschlagen"));
-  }
+  g_wantScan    = true;
 }
 
 bool scanBusy() { return g_scanRunning; }
 
 String scanResultsJson()
 {
+  const uint8_t n = scanCountSnapshot();
   String json = "[";
-  for (uint8_t i = 0; i < g_scanCount; i++) {
+  for (uint8_t i = 0; i < n; i++) {
     if (i) json += ",";
     json += "{\"mac\":\"";    json += g_scan[i].mac;
     json += "\",\"name\":\""; json += g_scan[i].name;

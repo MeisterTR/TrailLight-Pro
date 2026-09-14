@@ -228,3 +228,10 @@ stroke-linecap:round;stroke-linejoin:round;vertical-align:-.25em}
 .mdc-button{width:100%}
 .button{font-size:18px;min-height:58px;gap:11px;padding:10px 13px}
 }
+
+/* === Backdrop hinter offenen Dialogen ================================ */
+/* .modal ist der zentrierte Kasten, kein Overlay -- ein Klick daneben ging
+   deshalb auf die Seite durch. Dieses Element faengt ihn ab und liegt
+   unter den Dialogen (z-index 1000/1001), aber ueber allem anderen. */
+#modalBackdrop{display:none;position:fixed;inset:0;z-index:999;
+background:rgba(0,0,0,.66);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
