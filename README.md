@@ -182,6 +182,20 @@ Die Oberfläche lädt **nichts aus dem Internet** — keine Schriftart, kein
 Icon-Paket, kein Framework. Sinnvoll für ein Gerät, das meistens ohne
 Internetverbindung betrieben wird.
 
+### Einstellungen
+
+Hinter dem Zahnrad liegt alles Konfigurierbare: Testdauer, Ruheabschaltung,
+WLAN-Zugang und die komplette Fernbedienung samt Tastenbelegung.
+
+<p align="center">
+  <img src="docs/ui-einstellungen.png" width="380"
+       alt="Einstellungsdialog mit WLAN, Ruheabschaltung und Fernbedienung">
+</p>
+
+Der Akku-Chip steht auf `0.00V` in Warnrot. Das ist kein Platzhalter: Die
+Aufnahme entstand an einem nackten Dev-Board, an dem GPIO 34 ohne
+Spannungsteiler und ohne Akku in der Luft hängt.
+
 ---
 
 ## Fernbedienung
@@ -436,7 +450,8 @@ include/tlp_remote.h    Tastenerkennung -- reine Logik, ohne BLE und Hardware
 web/                    Quellen der Weboberfläche (CSS, JavaScript)
 data/                   was ins SPIFFS wandert: Logos, dazu die erzeugten .gz
 test/test_decoder/      Host-Test der Tastenerkennung
-UMBAU-VISU-A.md         Arbeitsanleitung zum Umbau der Oberfläche
+tools/gzip_assets.py    packt web/ vor dem buildfs gzip-komprimiert nach data/
+docs/                   Hardware-Dokumentation und Screenshots
 ```
 
 Die Aufteilung folgt einer Regel: **der NimBLE-Host-Task macht nichts
