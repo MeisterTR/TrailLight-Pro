@@ -563,6 +563,22 @@ der Wert ist dann bedeutungslos.
   gestartet oder neue Zugangsdaten gespeichert werden. Ein zyklischer
   Wiederholversuch würde den AP stören — und der ist in dem Moment die
   einzige Zugangsmöglichkeit.
+- **Bricht die Fernbedienung weg, bleiben ihre Lampen an.** Bewusst so: das
+  Gerät hat man beim Prüfen in der Hand. Einziges Auffangnetz ist damit die
+  [Ruheabschaltung](#akkuschutz-ruheabschaltung) — die sich über „0 = nie"
+  abschalten lässt. Steht sie auf 0, gibt es keinen automatischen Schutz
+  gegen eine Lampe, die eine inzwischen leere Remote eingeschaltet hat.
+- **Keine Strommessung.** Die Leistungsgrenze rechnet ausschließlich mit der
+  festen Watt-Tabelle aus `outputPins[]`. Ein Anhänger mit Masseschluss —
+  also genau der Grund, warum man ihn prüft — wird durchgeschaltet, ohne
+  dass die Firmware etwas bemerkt. Dafür bräuchte es Shunts in der Hardware.
+- **Die Startseite braucht rund 9 KB am Stück.** Sie entsteht durch
+  Verkettung und wird für die Antwort noch einmal kopiert. Bei mehreren
+  gleichzeitigen Abrufen reicht der Heap nicht: gemessen liefern zehn
+  parallele Anfragen drei **503**. Das ist die ehrliche Variante — früher
+  kam in dem Fall HTTP 200 mit stillschweigend abgeschnittener Seite. Der
+  eigentliche Fix wäre ein Template in `PROGMEM` oder
+  `beginChunkedResponse()`, was die Spitze auf etwa 1 KB drückt.
 
 ---
 
