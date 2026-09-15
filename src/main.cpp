@@ -32,7 +32,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0306";
+const char* FW_VERSION = "2026.09.0309";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -1283,7 +1283,8 @@ void handleRemoteAction(AsyncWebServerRequest *request) {
 // Wann kam der letzte Datenblock? Bricht der Browser mitten im Upload weg,
 // kommt kein abschließender Aufruf mehr — ohne diese Uhr bliebe otaActive
 // für immer stehen und mit ihm die Ruheabschaltung.
-unsigned long otaLastChunk = 0;
+// volatile: wird im AsyncTCP-Task geschrieben und in loop() gelesen.
+volatile unsigned long otaLastChunk = 0;
 #define OTA_STALL_MS 30000
 
 // Gibt es überhaupt einen zweiten App-Slot? Mit huge_app.csv gab es keinen.
@@ -1527,6 +1528,23 @@ void handleRoot(AsyncWebServerRequest *request) {
   request->send(200, "text/html", page);
 }
 
+// Ohne onNotFound antwortet der Server auf jeden unbekannten Pfad mit
+// 500 und leerem Körper: Der Catch-All-Handler der Bibliothek ruft seine
+// Callback-Funktion auf und sendet 500, wenn keine gesetzt ist
+// (WebHandlerImpl.h:131-134). Einen eingebauten 404-Pfad gibt es nicht.
+//
+// Das ist mehr als ein Schönheitsfehler. Ein 500 heißt für den Browser
+// „mein Fehler, versuch es später wieder", ein 404 „das gibt es hier
+// nicht" — Caches und Service Worker behandeln beides verschieden.
+//
+// Der angefragte Pfad wird maskiert zurückgegeben: er kommt vom Aufrufer
+// und darf nicht ungeprüft in eine Antwort geraten, auch nicht in eine
+// als text/plain ausgelieferte.
+void handleNotFound(AsyncWebServerRequest *request) {
+  request->send(404, "text/plain",
+                htmlEscape(request->url()) + " gibt es hier nicht");
+}
+
 // ======================= setup / loop =======================
 void setup() {
   // Ausgänge zuerst — vor Serial, EEPROM und allem anderen.
@@ -1632,6 +1650,7 @@ void setup() {
   server.on("/remote/action", HTTP_POST, handleRemoteAction);
   server.on("/update/info", HTTP_GET, handleUpdateInfo);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  server.onNotFound(handleNotFound);
   server.begin();
 
   // Einmal messen, BEVOR die erste LED-Szene gewählt wird. Sonst steht
@@ -1704,7 +1723,23 @@ void loop() {
   // Bricht der Browser mitten im Upload weg, kommt kein abschliessender
   // Aufruf mehr. Ohne diesen Waechter blieben otaActive und damit die
   // ausgesetzte Ruheabschaltung bis zum naechsten Neustart stehen.
-  if (otaActive && millis() - otaLastChunk > OTA_STALL_MS) {
+  // Erst den Zeitstempel lesen, dann die Uhr — und vorzeichenbehaftet
+  // vergleichen. Beides ist nötig, weil der AsyncTCP-Task (Priorität 10)
+  // `loop()` (Priorität 1) an jeder Stelle verdrängen darf:
+  //
+  //   1. loop() liest millis()            -> 20050
+  //   2. AsyncTCP verarbeitet einen Block -> otaLastChunk = 20092
+  //   3. loop() liest otaLastChunk        -> liegt in der Zukunft
+  //   4. 20050 - 20092 laeuft ueber       -> 4.294.967.254 > 30000
+  //
+  // Der Waechter hat auf diesem Weg reihenweise gesunde Uebertragungen
+  // abgeschossen, unregelmaessig und umso haeufiger, je dichter die Bloecke
+  // kamen. In dieser Reihenfolge ist `jetzt` nie aelter als `letzter`, und
+  // die Signed-Differenz faengt einen verbliebenen Vorsprung als kleine
+  // negative Zahl ab, statt ihn zu einer riesigen positiven zu machen.
+  unsigned long letzter = otaLastChunk;
+  unsigned long jetzt   = millis();
+  if (otaActive && (long)(jetzt - letzter) > (long)OTA_STALL_MS) {
     otaFail("Verbindung während der Übertragung abgebrochen");
   }
 
