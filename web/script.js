@@ -156,9 +156,62 @@ function updateBatteryChip(state, volts) {
     (typeof volts === 'number' ? volts.toFixed(2) : '--') + 'V';
 }
 
+// Reiter im Einstellungsdialog. Die Inhalte bleiben im DOM, nur die
+// Sichtbarkeit wechselt -- saveAllSettings() liest die Felder aller
+// Bereiche auf einmal, auch die gerade nicht sichtbaren.
+const TABS = ['geraet', 'netz', 'fb', 'fw'];
+
+// Was der Knopf in der Fusszeile je Reiter tut. Er steht immer an
+// derselben Stelle -- nur Beschriftung und Wirkung wechseln.
+const TAB_AKTION = {
+  geraet: { label: 'Einstellungen speichern', fn: saveAllSettings },
+  netz:   { label: 'Einstellungen speichern', fn: saveAllSettings },
+  fb:     { label: 'Fernbedienung speichern', fn: saveRemoteSettings },
+  fw:     { label: 'Aktualisierung starten',  fn: startFirmwareUpload }
+};
+let aktuellerTab = 'geraet';
+
+function tabAction() {
+  const a = TAB_AKTION[aktuellerTab];
+  if (a) a.fn();
+}
+
+// Der Update-Reiter ist der einzige, dessen Knopf nicht immer darf: ohne
+// gewaehlte Datei gibt es nichts zu schreiben.
+function updateFooterButton() {
+  const btn   = document.getElementById('tabAction');
+  const label = document.getElementById('tabActionLabel');
+  const a = TAB_AKTION[aktuellerTab];
+  if (!btn || !label || !a) return;
+  label.textContent = a.label;
+  if (aktuellerTab === 'fw') {
+    const datei = document.getElementById('updateFile');
+    btn.disabled = !(datei && datei.files.length &&
+                     updateInfo && updateInfo.possible);
+  } else {
+    btn.disabled = false;
+  }
+}
+
+function showTab(name) {
+  aktuellerTab = name;
+  TABS.forEach(t => {
+    const panel = document.getElementById('tab-' + t);
+    const btn   = document.getElementById('tabbtn-' + t);
+    if (panel) panel.hidden = (t !== name);
+    if (btn) btn.setAttribute('aria-selected', t === name ? 'true' : 'false');
+  });
+  updateFooterButton();
+  // Nach dem Wechsel nach oben: sonst steht man mitten im neuen Bereich,
+  // wenn der vorherige laenger war.
+  const inhalt = document.getElementById('settingsScroll');
+  if (inhalt) inhalt.scrollTop = 0;
+}
+
 function openSettings() {
   vibrate(30);
   showModal('settingsModal');
+  showTab('geraet');
   loadRemoteConfig();
   startRemotePolling();
   loadUpdateSection();
@@ -537,7 +590,6 @@ function renderRemoteSection(cfg) {
     '</div>').join('');
 
   section.innerHTML =
-    '<h3 style="color:var(--accent);text-align:center;margin-bottom:12px;">Fernbedienung</h3>' +
     '<div style="display:flex;justify-content:center;margin-bottom:12px;">' +
       '<div class="mdc-chip" id="remoteStatusChip">' +
         '<div class="mdc-chip__icon mdc-chip__icon--leading"></div>' +
@@ -566,10 +618,8 @@ function renderRemoteSection(cfg) {
       '<button class="mdc-button danger" style="flex:1 1 45%;" onclick="remoteAction(\'forget\')">' +
         '<span class="mdc-button__label">Kopplung löschen</span></button>' +
     '</div>' +
-    '<div style="font-size:14px;font-weight:bold;margin-bottom:10px;">Tastenbelegung</div>' +
-    rows +
-    '<button class="mdc-button primary" onclick="saveRemoteSettings()">' +
-      '<span class="mdc-button__label">Fernbedienung speichern</span></button>';
+    '<h4>Tastenbelegung</h4>' +
+    rows;
 
   // Alles, was vom gekoppelten Geraet stammt, erst nach dem Aufbau setzen --
   // ueber textContent bzw. .value, nie als Teil der innerHTML-Vorlage.
@@ -805,7 +855,8 @@ if('serviceWorker' in navigator) {
 // Derselbe Weg wie bei der CCU3: die fertige firmware.bin wird von Hand
 // geholt und hier hochgeladen. Das Gerät lädt nichts selbst — dafür
 // bräuchte es TLS-Wurzelzertifikate im Flash, die irgendwann ablaufen.
-const UPDATE_INDEX = 'https://tlp.i-rensen.de/versions.json';
+const UPDATE_BASIS = 'https://tlp.i-rensen.de/';
+const UPDATE_INDEX = UPDATE_BASIS + 'versions.json';
 
 let updateInfo = null;
 
@@ -815,7 +866,7 @@ function loadUpdateSection() {
     .then(info => {
       updateInfo = info;
       renderUpdateSection(info);
-      checkLatestVersion(info.version);
+      checkLatestVersion(info);
     })
     .catch(() => {
       const s = document.getElementById('updateSection');
@@ -830,70 +881,93 @@ function renderUpdateSection(info) {
   if (!section) return;
 
   // Ohne zweiten App-Slot kann das Gerät gar nicht aktualisiert werden.
-  // Das gehoert an den Anfang, nicht hinter einen fehlgeschlagenen Upload.
+  // Das gehört an den Anfang, nicht hinter einen fehlgeschlagenen Upload.
   const warnung = info.possible ? '' :
     '<p style="text-align:center;color:var(--danger);font-size:13px;margin:0 0 12px;">' +
     'Diese Firmware liegt auf einer Partitionstabelle ohne zweiten App-Slot. ' +
     'Aktualisieren geht nur über Kabel.</p>';
 
   section.innerHTML =
-    '<h3 style="color:var(--accent);text-align:center;margin-bottom:12px;">Firmware</h3>' +
     warnung +
-    '<div style="text-align:center;font-size:14px;margin-bottom:6px;">' +
-      'Installiert: <b>' + info.version + '</b></div>' +
-    '<p id="updateLatest" style="text-align:center;font-size:13px;color:var(--muted);margin:0 0 14px;">' +
-      'prüfe auf neue Version …</p>' +
+    '<table style="width:100%;font-size:13px;border-collapse:collapse;margin-bottom:14px;">' +
+      zeile('Installiert', '<b>' + info.version + '</b>') +
+      zeile('Erstellt', info.build) +
+      zeile('Größe', (info.sketch / 1024).toFixed(0) + ' KB von ' +
+                     (info.slot / 1024).toFixed(0) + ' KB') +
+      '<tr><td colspan="2" id="updateLatest" ' +
+        'style="padding:8px 0 0;text-align:center;color:var(--muted);"></td></tr>' +
+    '</table>' +
     '<input type="file" id="updateFile" accept=".bin,application/octet-stream" ' +
       'style="display:none;" onchange="updateFilePicked()">' +
     '<button class="mdc-button" onclick="document.getElementById(\'updateFile\').click()" ' +
-      (info.possible ? '' : 'disabled ') + 'style="margin-bottom:10px;">' +
+      (info.possible ? '' : 'disabled ') + '>' +
       '<span class="mdc-button__label">Firmware-Datei wählen</span></button>' +
     '<p id="updateChosen" style="text-align:center;font-size:13px;color:var(--muted);margin:0 0 10px;"></p>' +
     '<div id="updateBar" style="display:none;height:8px;border-radius:4px;' +
-      'background:var(--surface-2,#222);overflow:hidden;margin-bottom:10px;">' +
+      'background:var(--surface-2);overflow:hidden;margin-bottom:10px;width:100%;">' +
       '<div id="updateBarFill" style="height:100%;width:0%;background:var(--accent);' +
       'transition:width .2s;"></div></div>' +
-    '<button class="mdc-button primary" id="updateStart" onclick="startFirmwareUpload()" ' +
-      'disabled style="margin-bottom:6px;">' +
-      '<span class="mdc-button__label">Aktualisierung starten</span></button>' +
     '<p id="updateMsg" style="text-align:center;font-size:13px;margin:6px 0 0;"></p>';
+
+  updateFooterButton();
+}
+
+function zeile(name, wert) {
+  return '<tr><td style="padding:3px 0;color:var(--muted);">' + name + '</td>' +
+         '<td style="padding:3px 0;text-align:right;">' + wert + '</td></tr>';
 }
 
 // versions.json liegt auf GitHub Pages und schickt
-// Access-Control-Allow-Origin: *, laesst sich also direkt lesen.
-// Im AP-Modus gibt es kein Internet — dann bleibt es bei der Meldung.
-function checkLatestVersion(installed) {
-  const el = () => document.getElementById('updateLatest');
+// Access-Control-Allow-Origin: *, lässt sich also direkt lesen. Gelesen
+// wird im Browser des Benutzers, nicht auf dem Gerät.
+//
+// Im AP-Modus spannt das Gerät selbst das Netz auf — dann gibt es keinen
+// Weg ins Internet, und der Abruf liefe nur in einen Timeout. Deshalb
+// fragt die Firmware in /update/info mit, in welchem Modus sie läuft.
+function checkLatestVersion(info) {
+  const e = document.getElementById('updateLatest');
+  if (!e) return;
+
+  const downloadLink = (v, text) =>
+    '<a href="' + UPDATE_BASIS + v + '/firmware.bin" ' +
+    'style="color:var(--accent);" rel="noopener">' + text + '</a>';
+
+  if (info.apMode) {
+    e.innerHTML = 'Im AP-Modus kein Abgleich möglich — ' +
+      '<a href="' + UPDATE_BASIS + '" style="color:var(--accent);" ' +
+      'target="_blank" rel="noopener">tlp.i-rensen.de</a>';
+    return;
+  }
+
+  e.textContent = 'prüfe auf neue Version …';
   fetch(UPDATE_INDEX, { cache: 'no-store' })
     .then(r => r.json())
     .then(idx => {
-      const e = el();
-      if (!e) return;
       const latest = idx.latest || '';
       if (!latest) { e.textContent = 'keine Versionsliste gefunden'; return; }
       // Das Schema 2026.09.0300 ist lexikografisch zugleich chronologisch.
-      if (latest > installed) {
+      if (latest > info.version) {
         e.innerHTML = 'Neuer verfügbar: <b>' + latest + '</b> — ' +
-          '<a href="https://tlp.i-rensen.de/' + latest + '/firmware.bin" ' +
-          'style="color:var(--accent);">firmware.bin laden</a>';
+          downloadLink(latest, 'firmware.bin laden');
         e.style.color = 'var(--warn)';
       } else {
-        e.textContent = 'aktuell (neueste veröffentlichte: ' + latest + ')';
+        e.innerHTML = 'aktuell — neueste veröffentlichte: ' + latest + ', ' +
+          downloadLink(latest, 'erneut laden');
+        e.style.color = 'var(--muted)';
       }
     })
     .catch(() => {
-      const e = el();
-      if (e) e.textContent = 'Abgleich nicht möglich (keine Internetverbindung)';
+      e.innerHTML = 'Abgleich nicht möglich — ' +
+        '<a href="' + UPDATE_BASIS + '" style="color:var(--accent);" ' +
+        'target="_blank" rel="noopener">tlp.i-rensen.de</a>';
     });
 }
 
 function updateFilePicked() {
   const f = document.getElementById('updateFile').files[0];
   const chosen = document.getElementById('updateChosen');
-  const start = document.getElementById('updateStart');
-  if (!f) { chosen.textContent = ''; start.disabled = true; return; }
-  chosen.textContent = f.name + ' (' + (f.size / 1024).toFixed(0) + ' KB)';
-  start.disabled = !(updateInfo && updateInfo.possible);
+  chosen.textContent = f ? f.name + ' (' + (f.size / 1024).toFixed(0) + ' KB)' : '';
+  updateFooterButton();
 }
 
 function startFirmwareUpload() {
@@ -904,15 +978,15 @@ function startFirmwareUpload() {
   const bar = document.getElementById('updateBar');
   const fill = document.getElementById('updateBarFill');
   const msg = document.getElementById('updateMsg');
-  const start = document.getElementById('updateStart');
+  const start = document.getElementById('tabAction');
 
   bar.style.display = 'block';
   start.disabled = true;
   msg.style.color = 'var(--muted)';
   msg.textContent = 'übertrage … Gerät jetzt nicht ausschalten';
 
-  // fetch() kennt keinen Upload-Fortschritt, XHR schon — und bei 1,3 MB
-  // ueber WLAN will man sehen, dass etwas passiert.
+  // fetch() kennt keinen Upload-Fortschritt, XHR schon — und bei 1,2 MB
+  // über WLAN will man sehen, dass etwas passiert.
   const form = new FormData();
   form.append('firmware', f, f.name);
 

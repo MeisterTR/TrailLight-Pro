@@ -188,17 +188,36 @@ Internetverbindung betrieben wird.
 
 ### Einstellungen
 
-Hinter dem Zahnrad liegt alles Konfigurierbare: Testdauer, Ruheabschaltung,
-WLAN-Zugang und die komplette Fernbedienung samt Tastenbelegung.
+Hinter dem Zahnrad liegt alles Konfigurierbare, auf vier Reiter verteilt:
+
+| Reiter | Inhalt |
+|---|---|
+| **Gerät** | Testdauer des Testlaufs, Ruhe-Abschaltung |
+| **Verbindung** | WLAN suchen, SSID und Passwort |
+| **Fernbedienung** | Koppeln, Status, Tastenbelegung |
+| **Update** | Version, Erstellungsdatum, Abgleich mit der veröffentlichten Fassung, Datei hochladen |
 
 <p align="center">
   <img src="docs/ui-einstellungen.png" width="380"
-       alt="Einstellungsdialog mit WLAN, Ruheabschaltung und Fernbedienung">
+       alt="Einstellungsdialog mit den vier Reitern Gerät, Verbindung, Fernbedienung und Update">
 </p>
 
-Der Akku-Chip steht auf `0.00V` in Warnrot. Das ist kein Platzhalter: Die
-Aufnahme entstand an einem nackten Dev-Board, an dem GPIO 34 ohne
-Spannungsteiler und ohne Akku in der Luft hängt.
+Der Dialog hat eine **feste Höhe** (`min(88vh, 640px)`). Kopfzeile,
+Statuszeile, Reiterleiste und der Knopf unten stehen still; nur der mittlere
+Teil scrollt. Vorher wuchs der Kasten mit dem Inhalt — *Gerät* war kurz,
+*Fernbedienung* dreimal so lang, und der Speichern-Knopf sprang beim
+Reiterwechsel quer über den Schirm. Der Preis ist sichtbarer Leerraum auf
+den kurzen Reitern; die Zahl steht als eine Stelle in `web/style.min.css`.
+
+Der Knopf unten gehört allen vier Reitern: `showTab()` setzt Beschriftung und
+Wirkung. Auf *Gerät* und *Verbindung* schreibt er immer **alle vier Werte**
+beider Reiter, egal welcher gerade offen ist — die Felder der ausgeblendeten
+Bereiche bleiben im Dokument. Auf *Update* bleibt er gesperrt, bis eine Datei
+gewählt ist.
+
+Der Akku zeigt hier `19.80V`, obwohl nichts angeschlossen ist. Die Aufnahme
+entstand an einem nackten Dev-Board, an dem GPIO 34 ohne Spannungsteiler in
+der Luft hängt; der Messwert driftet entsprechend.
 
 ---
 
@@ -321,8 +340,11 @@ derselbe wie bei einer Homematic CCU3: Datei holen, Datei hochladen.
 1. **`firmware.bin` besorgen** — entweder selbst bauen (`pio run`, liegt
    danach unter `.pio/build/lolin32/firmware.bin`) oder von
    <https://tlp.i-rensen.de/> herunterladen.
-2. **⚙️ → Abschnitt *Firmware*.** Dort steht die installierte Version, und
-   darunter der Abgleich mit der zuletzt veröffentlichten.
+2. **⚙️ → Reiter *Update*.** Dort stehen installierte Version und
+   Erstellungsdatum, darunter der Abgleich mit der zuletzt
+   veröffentlichten Fassung samt Download-Link. Im AP-Modus entfällt der
+   Abgleich — das Gerät spannt das Netz dann selbst auf und kommt nicht
+   ins Internet.
 3. **Datei wählen, *Aktualisierung starten*.** Ein Balken zeigt den
    Fortschritt; rund 1,2 MB brauchen über WLAN etwa 15 Sekunden.
 4. Das Gerät schreibt, schaltet alle Ausgänge ab und startet neu. Die Seite
@@ -457,7 +479,7 @@ Tastentabelle nicht doppelt gepflegt werden muss.
 
 | Weg | Methode | Zweck |
 |---|---|---|
-| `/update/info` | GET | installierte Version, Größe des App-Slots, ob OTA überhaupt möglich ist, letzter Fehler |
+| `/update/info` | GET | installierte Version, Erstellungsdatum, Größe des App-Slots, ob OTA möglich ist, AP-Modus, letzter Fehler |
 | `/update` | POST | `multipart/form-data` mit der `firmware.bin`; antwortet `{"ok":true}` und startet danach neu |
 
 ### Statische Dateien
@@ -661,12 +683,15 @@ der Wert ist dann bedeutungslos.
   festen Watt-Tabelle aus `outputPins[]`. Ein Anhänger mit Masseschluss —
   also genau der Grund, warum man ihn prüft — wird durchgeschaltet, ohne
   dass die Firmware etwas bemerkt. Dafür bräuchte es Shunts in der Hardware.
-- **Die Startseite braucht rund 9 KB am Stück.** Sie entsteht durch
-  Verkettung und wird für die Antwort noch einmal kopiert. Bei mehreren
-  gleichzeitigen Abrufen reicht der Heap nicht: gemessen liefern zehn
-  parallele Anfragen drei **503**. Das ist die ehrliche Variante — früher
-  kam in dem Fall HTTP 200 mit stillschweigend abgeschnittener Seite. Der
-  eigentliche Fix wäre ein Template in `PROGMEM` oder
+- **Die Startseite braucht rund 10,6 KB am Stück.** Sie entsteht durch
+  Verkettung und wird für die Antwort noch einmal kopiert — rund 21 KB je
+  gleichzeitigem Abruf. Gemessen: ein vollständiger Seitenaufbau (Seite,
+  CSS, JavaScript, Logo) und drei Geräte nebeneinander laufen sauber; bei
+  zehn parallelen Abrufen der Startseite kommen zwei bis drei **503**. Das
+  ist die ehrliche Variante — früher kam HTTP 200 mit stillschweigend
+  abgeschnittener Seite. Die Schwelle wandert mit der Seitengröße: als die
+  Reiter im Einstellungsdialog dazukamen, wuchs sie um 1,25 KB und das
+  genügte. Der eigentliche Fix wäre ein Template in `PROGMEM` oder
   `beginChunkedResponse()`, was die Spitze auf etwa 1 KB drückt.
 
 ---

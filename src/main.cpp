@@ -32,7 +32,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0309";
+const char* FW_VERSION = "2026.09.0315";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -740,15 +740,21 @@ void connectToWiFi() {
 }
 
 // ======================= HTML / Web UI =======================
-// Die Seite liegt derzeit bei rund 9 KB. Einmal vorab Platz holen, statt
-// ihn ueber rund 80 Verkettungen Stueck fuer Stueck nachzufordern: das
+// Die Seite liegt derzeit bei rund 10,6 KB. Einmal vorab Platz holen, statt
+// ihn ueber rund 90 Verkettungen Stueck fuer Stueck nachzufordern: das
 // spart ebenso viele realloc-Aufrufe und damit Fragmentierung.
+//
+// ACHTUNG: Der Wert MUSS ueber der tatsaechlichen Seitengroesse bleiben.
+// Als die Reiter dazukamen, wuchs die Seite von 9.340 auf 10.594 Byte und
+// lief damit ueber die damaligen 10240 hinaus -- messbar sofort: zehn
+// gleichzeitige Abrufe lieferten wieder zwei 503 statt zehn 200.
+// Nachmessen mit:  curl -s -o /dev/null -w '%{size_download}' http://.../
 // Vor allem aber wird ein Fehlschlag sichtbar -- String::operator+= wirft
 // den Rueckgabewert von concat() weg, eine gescheiterte Vergroesserung
 // blieb also unbemerkt und der Browser bekam HTTP 200 mit abgeschnittener
 // Seite. Reicht der Speicher nicht, liefert generatePage() jetzt einen
 // leeren String, und handleRoot antwortet ehrlich mit 503.
-#define PAGE_RESERVE 10240
+#define PAGE_RESERVE 12288
 
 String generatePage() {
   unsigned long uptime = millis() / 1000;
@@ -830,12 +836,13 @@ String generatePage() {
   </div>
 </div>
 <div id="settingsModal" class="modal">
+ <div class="modal-frame">
   <div class="modal-header">
     <h3 style="color: var(--accent);">Einstellungen</h3>
     <button class="close-btn" onclick="closeModal()">&times;</button>
   </div>
-  <div class="modal-content">
-    <div style="display: flex; justify-content: center; gap: 16px; margin-bottom: 24px; flex-wrap: wrap;">
+  <div class="modal-fixedtop">
+    <div style="display: flex; justify-content: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap;">
       <div class="mdc-chip" style="background-color: )rawliteral";
   html += (isAPMode() ? "var(--warn-bg)" : "var(--ok-bg)");
   html += R"rawliteral(;"><div class="mdc-chip__icon mdc-chip__icon--leading" style="color: )rawliteral";
@@ -857,51 +864,84 @@ String generatePage() {
   html += R"rawliteral(</div>
       </div>
     </div>
-    <div class="input-container">
-      <div class="mdc-text-field">
-        <label class="mdc-text-field__label">Testdauer (Sekunden)</label>
-        <input type="number" id="testDuration" class="mdc-text-field__input" min="1" max="10" value=")rawliteral";
+    <!-- Reiter. Die Felder der ausgeblendeten Bereiche bleiben im DOM:
+         saveAllSettings() liest Testdauer, Ruhezeit, SSID und Passwort in
+         einem Rutsch, egal welcher Reiter gerade offen ist. -->
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" aria-selected="true"
+              onclick="showTab('geraet')" id="tabbtn-geraet">Gerät</button>
+      <button class="tab" role="tab" aria-selected="false"
+              onclick="showTab('netz')" id="tabbtn-netz">Verbindung</button>
+      <button class="tab" role="tab" aria-selected="false"
+              onclick="showTab('fb')" id="tabbtn-fb">Fernbedienung</button>
+      <button class="tab" role="tab" aria-selected="false"
+              onclick="showTab('fw')" id="tabbtn-fw">Update</button>
+    </nav>
+  </div>
+
+  <div class="modal-content" id="settingsScroll">
+    <section class="tab-panel" id="tab-geraet" role="tabpanel">
+      <div class="input-container">
+        <div class="mdc-text-field">
+          <label class="mdc-text-field__label">Testdauer (Sekunden)</label>
+          <input type="number" id="testDuration" class="mdc-text-field__input" min="1" max="10" value=")rawliteral";
   html += String(testDuration);
   html += R"rawliteral(" style="text-align: center;">
+        </div>
       </div>
-    </div>
-    <div class="input-container">
-      <div class="mdc-text-field">
-        <label class="mdc-text-field__label">Ruhe-Abschaltung (Min., 0 = nie)</label>
-        <input type="number" id="shutoffMinutes" class="mdc-text-field__input" min="0" max=")rawliteral";
+      <div class="input-container">
+        <div class="mdc-text-field">
+          <label class="mdc-text-field__label">Ruhe-Abschaltung (Min., 0 = nie)</label>
+          <input type="number" id="shutoffMinutes" class="mdc-text-field__input" min="0" max=")rawliteral";
   html += String(SHUTOFF_MAX);
   html += R"rawliteral(" value=")rawliteral";
   html += String(shutoffMinutes);
   html += R"rawliteral(" style="text-align: center;">
+        </div>
       </div>
-    </div>
-    <button class="mdc-button" onclick="scanWifiNetworks()" style="margin-top: 10px;">
-      <span class="mdc-button__label">WiFi-Netzwerke suchen</span>
-    </button>
-    <div class="input-container">
-      <div class="mdc-text-field">
-        <label class="mdc-text-field__label">WiFi SSID</label>
-        <input type="text" id="wifiSsid" class="mdc-text-field__input" value=")rawliteral";
+    </section>
+
+    <section class="tab-panel" id="tab-netz" role="tabpanel" hidden>
+      <button class="mdc-button" onclick="scanWifiNetworks()">
+        <span class="mdc-button__label">WiFi-Netzwerke suchen</span>
+      </button>
+      <div class="input-container">
+        <div class="mdc-text-field">
+          <label class="mdc-text-field__label">WiFi SSID</label>
+          <input type="text" id="wifiSsid" class="mdc-text-field__input" value=")rawliteral";
   html += htmlEscape(saved_ssid);
   html += R"rawliteral(" style="text-align: center;">
+        </div>
       </div>
-    </div>
-    <div class="input-container">
-      <div class="mdc-text-field">
-        <label class="mdc-text-field__label">WiFi Passwort</label>
-        <input type="password" id="wifiPassword" class="mdc-text-field__input" value=")rawliteral";
+      <div class="input-container">
+        <div class="mdc-text-field">
+          <label class="mdc-text-field__label">WiFi Passwort</label>
+          <input type="password" id="wifiPassword" class="mdc-text-field__input" value=")rawliteral";
   html += htmlEscape(saved_password);
   html += R"rawliteral(" style="text-align: center;">
+        </div>
       </div>
-    </div>
-    <button class="mdc-button primary" onclick="saveAllSettings()">
-      <span class="mdc-button__label">Einstellungen speichern</span>
-    </button>
+    </section>
+
     <!-- Fernbedienung: Inhalt baut script.js aus /remote/config -->
-    <div id="remoteSection" style="margin-top: 28px;"></div>
-    <!-- Firmware-Aktualisierung: Inhalt baut script.js aus /update/info -->
-    <div id="updateSection" style="margin-top: 28px;"></div>
+    <section class="tab-panel" id="tab-fb" role="tabpanel" hidden>
+      <div id="remoteSection"></div>
+    </section>
+
+    <!-- Firmware: Inhalt baut script.js aus /update/info -->
+    <section class="tab-panel" id="tab-fw" role="tabpanel" hidden>
+      <div id="updateSection"></div>
+    </section>
   </div>
+
+  <!-- Eine Fusszeile fuer alle Reiter: der Knopf steht immer an derselben
+       Stelle, showTab() setzt Beschriftung und Wirkung. -->
+  <div class="modal-footer">
+    <button class="mdc-button primary" id="tabAction" onclick="tabAction()">
+      <span class="mdc-button__label" id="tabActionLabel">Einstellungen speichern</span>
+    </button>
+  </div>
+ </div>
 </div>
 <div id="bleModal" class="modal">
   <div class="modal-header">
@@ -1307,6 +1347,11 @@ void handleUpdateInfo(AsyncWebServerRequest *request) {
   json += (next ? "true" : "false");
   json += ",\"busy\":";
   json += (otaActive ? "true" : "false");
+  // Im AP-Modus gibt es kein Internet. Ohne diese Angabe liefe der
+  // Versionsabgleich der Oberflaeche erst in einen Timeout, bevor er
+  // aufgibt -- mit ihr sagt sie es sofort.
+  json += ",\"apMode\":";
+  json += (isAPMode() ? "true" : "false");
   json += ",\"error\":\"";
   json += jsonEscape(otaError);
   json += "\"}";
@@ -1737,10 +1782,20 @@ void loop() {
   // kamen. In dieser Reihenfolge ist `jetzt` nie aelter als `letzter`, und
   // die Signed-Differenz faengt einen verbliebenen Vorsprung als kleine
   // negative Zahl ab, statt ihn zu einer riesigen positiven zu machen.
-  unsigned long letzter = otaLastChunk;
-  unsigned long jetzt   = millis();
-  if (otaActive && (long)(jetzt - letzter) > (long)OTA_STALL_MS) {
-    otaFail("Verbindung während der Übertragung abgebrochen");
+  // otaActive MUSS zuerst geprüft werden. Wer die Werte vorher liest, hat
+  // nur die eine Hälfte des Problems gelöst: startet der Upload zwischen
+  // dem Lesen und der Prüfung, ist otaActive plötzlich wahr — gerechnet
+  // wird aber mit einem Zeitstempel vom letzten Mal.
+  //
+  // In dieser Reihenfolge trägt die Kette: Der Handler setzt otaLastChunk
+  // vor otaActive, beide sind volatile und werden daher nicht umsortiert.
+  // Wer hier otaActive wahr sieht, sieht auch den frischen Zeitstempel.
+  if (otaActive) {
+    unsigned long letzter = otaLastChunk;
+    unsigned long jetzt   = millis();
+    if ((long)(jetzt - letzter) > (long)OTA_STALL_MS) {
+      otaFail("Verbindung während der Übertragung abgebrochen");
+    }
   }
 
   // Akku alle 30 Sekunden aktualisieren
