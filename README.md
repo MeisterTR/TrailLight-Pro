@@ -26,6 +26,7 @@ Kennzeichnung, links eine LED, die den Zustand auch aus dem Augenwinkel zeigt.
 - [Fernbedienung](#fernbedienung)
 - [Leistungsgrenze und Lastabwurf](#leistungsgrenze-und-lastabwurf)
 - [Akkuschutz: Ruheabschaltung](#akkuschutz-ruheabschaltung)
+- [Firmware aktualisieren](#firmware-aktualisieren)
 - [Netzwerk](#netzwerk)
 - [Status-LED](#status-led)
 - [HTTP-Schnittstelle](#http-schnittstelle)
@@ -115,17 +116,20 @@ pio run -t upload          # Firmware
 pio run -t uploadfs        # Dateisystem -- NICHT vergessen
 ```
 
-> **Beides ist nötig.** Die Weboberfläche (`style.css`, `script.js`, Logos)
-> liegt im SPIFFS, nicht in der Firmware. Ohne `uploadfs` liefert das Gerät
-> eine Seite ohne Gestaltung und ohne Funktion, weil CSS und JavaScript mit
-> 404 beantwortet werden.
+> **Beides ist nötig — aber nur beim ersten Mal.** Im Dateisystem liegt
+> seit dem Asset-Umbau nur noch `logo-192.png`; CSS und JavaScript sind in
+> die Firmware einkompiliert (siehe [WEB-ASSETS.md](WEB-ASSETS.md)). Ohne
+> `uploadfs` läuft die Oberfläche also, es fehlt bloß das Logo — und das
+> Dateisystem bleibt unformatiert, was die Status-LED auf Fehler setzt.
+>
+> Spätere Aktualisierungen brauchen **gar kein Kabel** mehr, siehe
+> [Firmware aktualisieren](#firmware-aktualisieren).
 
-CSS und JavaScript werden **gzip-komprimiert** ausgeliefert. Bearbeitet wird
-`web/`, nach `data/` wandert nur die gepackte Fassung — erzeugt von
-[`tools/gzip_assets.py`](tools/gzip_assets.py), das `platformio.ini` vor
-jedem Build selbst aufruft. Unkomprimiert nebenher darf nichts liegen:
-`AsyncFileResponse` greift nur dann zur `.gz`, wenn die normale Datei fehlt.
-Gemessen am Gerät: 39.029 → 11.954 Byte für beide Dateien zusammen.
+CSS und JavaScript werden **gzip-komprimiert aus dem Flash** ausgeliefert.
+Bearbeitet wird `web/`, daraus erzeugt
+[`tools/gzip_assets.py`](tools/gzip_assets.py) vor jedem Build den Header
+`include/web_assets.h`, den der Compiler einbaut. Das Dateisystem ist daran
+nicht beteiligt — Einzelheiten in [WEB-ASSETS.md](WEB-ASSETS.md).
 
 Den seriellen Port stellst du in [`platformio.ini`](platformio.ini) ein oder
 gibst ihn mit `--upload-port COM7` direkt an.
@@ -309,6 +313,49 @@ von Akkuschutz. Drei kurze Blinkzeichen der Status-LED zeigen den Übergang an.
 
 ---
 
+## Firmware aktualisieren
+
+Nach dem ersten Flashen über Kabel braucht es keines mehr. Der Weg ist
+derselbe wie bei einer Homematic CCU3: Datei holen, Datei hochladen.
+
+1. **`firmware.bin` besorgen** — entweder selbst bauen (`pio run`, liegt
+   danach unter `.pio/build/lolin32/firmware.bin`) oder von
+   <https://tlp.i-rensen.de/> herunterladen.
+2. **⚙️ → Abschnitt *Firmware*.** Dort steht die installierte Version, und
+   darunter der Abgleich mit der zuletzt veröffentlichten.
+3. **Datei wählen, *Aktualisierung starten*.** Ein Balken zeigt den
+   Fortschritt; rund 1,2 MB brauchen über WLAN etwa 15 Sekunden.
+4. Das Gerät schreibt, schaltet alle Ausgänge ab und startet neu. Die Seite
+   lädt sich nach 15 Sekunden von selbst neu.
+
+Das Gerät lädt **nichts selbst** aus dem Netz. Dafür bräuchte es
+TLS-Wurzelzertifikate im Flash, und die laufen ab — dann ließe sich das
+Gerät irgendwann nicht mehr aktualisieren, ausgerechnet über den Weg, der
+das verhindern soll. Die Versionsliste liest die Oberfläche im Browser des
+Benutzers, nicht die Firmware.
+
+### Was dabei schiefgehen kann
+
+| Meldung | Bedeutung |
+|---|---|
+| *Das ist kein ESP32-Image (Kennbyte 0xE9 fehlt)* | falsche Datei gewählt, etwa `spiffs.bin` |
+| *Kein zweiter App-Slot* | Partitionstabelle ohne OTA, siehe [Bauen und Flashen](#bauen-und-flashen) |
+| *Verbindung während der Übertragung abgebrochen* | WLAN weg; das alte Abbild läuft unverändert weiter |
+
+**Ein fehlgeschlagenes Update kann das Gerät nicht unbrauchbar machen.** Das
+neue Abbild geht immer in den gerade nicht laufenden Slot; umgeschaltet wird
+erst, wenn es vollständig geschrieben und geprüft ist. Bricht etwas ab,
+startet das Gerät wieder mit der alten Firmware.
+
+**Die Konfiguration bleibt.** WLAN-Zugang, BLE-Kopplung und Tastenbelegung
+liegen im NVS, den OTA nicht anfasst.
+
+> **Kein Zugriffsschutz.** Wer im selben Netz ist, kann Firmware aufspielen —
+> so wie er auch schon die Relais schalten und die WLAN-Daten ändern kann.
+> Siehe [Bekannte Grenzen](#bekannte-grenzen).
+
+---
+
 ## Netzwerk
 
 Beim Start versucht das Gerät zehn Sekunden lang, sich mit den gespeicherten
@@ -406,10 +453,18 @@ wird, danach mit der Liste. Der Aufrufer fragt also wiederholt ab.
 Oberfläche baut den Einstellungsbereich vollständig daraus, damit die
 Tastentabelle nicht doppelt gepflegt werden muss.
 
+### Firmware
+
+| Weg | Methode | Zweck |
+|---|---|---|
+| `/update/info` | GET | installierte Version, Größe des App-Slots, ob OTA überhaupt möglich ist, letzter Fehler |
+| `/update` | POST | `multipart/form-data` mit der `firmware.bin`; antwortet `{"ok":true}` und startet danach neu |
+
 ### Statische Dateien
 
-`/style.css`, `/script.js`, `/logo-192.png`, `/logo-512.png` aus dem SPIFFS,
-dazu `/manifest.json` und `/sw.js` aus der Firmware.
+`/style.css` und `/script.js` kommen gzip-gepackt aus der Firmware,
+`/logo-192.png` aus dem SPIFFS, `/manifest.json` und `/sw.js` erzeugt der
+Code zur Laufzeit.
 
 ---
 
@@ -475,7 +530,7 @@ pio device monitor            # Log, 115200 Baud
 
 ```ini
 platform = espressif32@6.9.0        ; Arduino-ESP32 2.0.17 / IDF 4.4
-board_build.partitions = huge_app.csv
+board_build.partitions = min_spiffs.csv
 lib_deps =
     esp32async/AsyncTCP@^3.4.1
     esphome/ESPAsyncWebServer-esphome@^3.3.0
@@ -486,11 +541,24 @@ lib_deps =
   (Arduino 3.x) braucht es NimBLE 2.x, und dort hat sich die API geändert
   (`NimBLEScanCallbacks`, `onDisconnect(reason)`, …). Der Code hier passt
   nicht auf 2.x.
-- **`huge_app.csv`** ist nötig, weil NimBLE zusammen mit WLAN und
-  AsyncWebServer die Standard-Partition sprengt. Die Tabelle verschiebt
-  SPIFFS von `0x290000` nach `0x310000` — nach dem Wechsel **muss** einmal
-  `uploadfs` laufen, sonst ist das Dateisystem leer. Der NVS-Bereich bleibt
-  an derselben Stelle, WLAN-Daten und BLE-Kopplung überleben also.
+- **`min_spiffs.csv`** hat **zwei** App-Slots zu je 1,875 MB. Das ist die
+  Voraussetzung für die Aktualisierung über die Weboberfläche: OTA schreibt
+  das neue Abbild immer in den jeweils anderen Slot und schaltet danach um.
+  Mit dem früher verwendeten `huge_app.csv` (ein Slot, 3 MB) gibt
+  `esp_ota_get_next_update_partition()` `NULL` zurück und `Update.begin()`
+  scheitert — mit einem Slot müsste sich die laufende Firmware selbst
+  überschreiben.
+
+  Die Firmware belegt davon rund 62 %, es bleiben etwa 750 KB Luft. Möglich
+  wurde der Wechsel erst dadurch, dass CSS und JavaScript in der Firmware
+  liegen: im SPIFFS stehen nur noch 128 KB zur Verfügung, und darin ist
+  außer `logo-192.png` nichts mehr unterzubringen.
+
+  Der Wechsel der Tabelle geht **nicht** über OTA. Er braucht einmalig
+  `upload` und `uploadfs` über Kabel — SPIFFS wandert dabei von `0x310000`
+  nach `0x3D0000` und ist vorher unformatiert. Der NVS-Bereich liegt in
+  beiden Tabellen bei `0x9000`: WLAN-Zugang, BLE-Kopplung und
+  Tastenbelegung überleben den Wechsel. (Am Gerät nachgemessen.)
 
 ### Kommt das Board nicht in den Bootloader
 
@@ -569,6 +637,12 @@ der Wert ist dann bedeutungslos.
 - **Der Service Worker registriert sich aus demselben Grund nicht.**
 - **Das WLAN-Passwort steht im ausgelieferten HTML** und ist über „Quelltext
   anzeigen" lesbar.
+- **Keine Zugangskontrolle, nirgends.** Wer das Gerät im Netz erreicht, kann
+  die Relais schalten, die WLAN-Daten ändern, die Kopplung löschen und seit
+  der OTA-Funktion auch Firmware aufspielen. Ein Login allein vor `/update`
+  wäre Fassade gewesen; entweder alles oder nichts. Für ein Prüfgerät, das
+  meist seinen eigenen Access Point aufspannt, ist das vertretbar — in einem
+  fremden WLAN ist es das nicht.
 - **Kein Blinktakt.** Die Ausgänge sind reine Relais; ein echter Blinkgeber
   müsste in der Firmware entstehen.
 - **Der Lastabwurf arbeitet pro Ausgang.** Fällt eines von zwei

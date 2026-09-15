@@ -3,13 +3,15 @@
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
 #include <EEPROM.h>
-#include "logo.h"
 #include "SPIFFS.h"
 #include <ESPmDNS.h>
 #include <esp_sleep.h>
 #include <driver/gpio.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
 #include "tlp_eeprom.h"
 #include "tlp_ble.h"
+#include "web_assets.h"
 
 // ======================= EEPROM-Konfiguration =======================
 // Die Belegung steht vollstaendig in include/tlp_eeprom.h -- inklusive der
@@ -30,7 +32,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0300";
+const char* FW_VERSION = "2026.09.0306";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -332,6 +334,15 @@ bool spiffsOk = true;
 // dort darf blockiert werden, und die Antwort ist bis dahin draußen.
 bool          restartRequested   = false;
 unsigned long restartRequestedAt = 0;
+
+// ======================= Firmware-Aktualisierung =======================
+// Laeuft ein Upload gerade? Das Flag hat zwei Aufgaben: es haelt die
+// Ruheabschaltung zurueck -- ein Tiefschlaf mitten im Schreiben hinterliesse
+// ein halbes Image -- und es weist einen zweiten gleichzeitigen Upload ab.
+volatile bool otaActive = false;
+// Fehlertext des letzten Versuchs, damit die Oberflaeche etwas Besseres
+// zeigen kann als "fehlgeschlagen".
+char otaError[96] = {0};
 
 // Seit wann ist die WLAN-Verbindung im Betrieb weg? 0 = sie steht.
 unsigned long staLostSince = 0;
@@ -888,6 +899,8 @@ String generatePage() {
     </button>
     <!-- Fernbedienung: Inhalt baut script.js aus /remote/config -->
     <div id="remoteSection" style="margin-top: 28px;"></div>
+    <!-- Firmware-Aktualisierung: Inhalt baut script.js aus /update/info -->
+    <div id="updateSection" style="margin-top: 28px;"></div>
   </div>
 </div>
 <div id="bleModal" class="modal">
@@ -1261,6 +1274,144 @@ void handleRemoteAction(AsyncWebServerRequest *request) {
   request->send(200, "application/json", "{\"status\":\"success\"}");
 }
 
+// ======================= Firmware-Aktualisierung: Webhandler ===========
+// Der Weg ist bewusst der gleiche wie bei der CCU3: die fertige
+// `firmware.bin` wird vom Rechner oder Handy geholt und hier hochgeladen.
+// Das Gerät lädt sie NICHT selbst — dafür bräuchte es TLS mit Wurzel-
+// zertifikaten im Flash, und die laufen irgendwann ab.
+
+// Wann kam der letzte Datenblock? Bricht der Browser mitten im Upload weg,
+// kommt kein abschließender Aufruf mehr — ohne diese Uhr bliebe otaActive
+// für immer stehen und mit ihm die Ruheabschaltung.
+unsigned long otaLastChunk = 0;
+#define OTA_STALL_MS 30000
+
+// Gibt es überhaupt einen zweiten App-Slot? Mit huge_app.csv gab es keinen.
+// Die Oberfläche soll das sagen können, bevor jemand 1,3 MB überträgt.
+bool otaPossible() {
+  return esp_ota_get_next_update_partition(NULL) != NULL;
+}
+
+void handleUpdateInfo(AsyncWebServerRequest *request) {
+  const esp_partition_t* next = esp_ota_get_next_update_partition(NULL);
+  String json = "{\"version\":\"";
+  json += jsonEscape(FW_VERSION);
+  json += "\",\"build\":\"";
+  json += jsonEscape(BUILD_DATE);
+  json += "\",\"sketch\":";
+  json += String(ESP.getSketchSize());
+  json += ",\"slot\":";
+  json += String(next ? (uint32_t)next->size : 0);
+  json += ",\"possible\":";
+  json += (next ? "true" : "false");
+  json += ",\"busy\":";
+  json += (otaActive ? "true" : "false");
+  json += ",\"error\":\"";
+  json += jsonEscape(otaError);
+  json += "\"}";
+  request->send(200, "application/json", json);
+}
+
+static void otaFail(const char* grund) {
+  strncpy(otaError, grund, sizeof(otaError) - 1);
+  otaError[sizeof(otaError) - 1] = 0;
+  Serial.printf("[OTA] abgebrochen: %s\n", otaError);
+  if (Update.isRunning()) Update.abort();
+  otaActive = false;
+}
+
+// Läuft im AsyncTCP-Task und schreibt dabei Flash. Das ist die eine bewusste
+// Ausnahme von der Regel "Webhandler blockieren nie": während einer
+// Aktualisierung hat das Gerät nichts Wichtigeres zu tun, und der Umweg über
+// loop() hieße, 1,3 MB zwischenzupuffern — dafür gibt es keinen Speicher.
+void handleUpdateUpload(AsyncWebServerRequest *request, const String& filename,
+                        size_t index, uint8_t *data, size_t len, bool final) {
+  if (index == 0) {
+    otaError[0] = 0;
+
+    if (otaActive) {
+      otaFail("Es läuft bereits eine Aktualisierung");
+      return;
+    }
+    if (!otaPossible()) {
+      otaFail("Kein zweiter App-Slot — Partitionstabelle ohne OTA");
+      return;
+    }
+    // Erstes Byte eines ESP32-Images ist immer 0xE9. Das erkennt keine
+    // falsche Firmware, aber jede Datei, die gar keine ist — etwa wenn
+    // jemand versehentlich die spiffs.bin oder ein ZIP auswählt.
+    if (len < 1 || data[0] != 0xE9) {
+      otaFail("Das ist kein ESP32-Image (Kennbyte 0xE9 fehlt)");
+      return;
+    }
+
+    // Keine Lampe soll über den Neustart hinweg brennen, und während des
+    // Schreibens hat der Akku Besseres zu tun.
+    applyStateMask(0);
+
+    // Reihenfolge ist wichtig: Die Uhr muss stehen, BEVOR otaActive gesetzt
+    // wird. Sonst sieht loop() einen laufenden Upload mit einem Zeitstempel
+    // aus einem früheren Versuch, und der Wächter unten schlägt sofort zu —
+    // unabhängig davon, wie groß OTA_STALL_MS ist.
+    otaLastChunk = millis();
+    otaActive    = true;
+    Serial.printf("[OTA] Start: %s\n", filename.c_str());
+
+    // Die Größe MUSS mit: mit UPDATE_SIZE_UNKNOWN löscht esp_ota_begin()
+    // die ganze Partition im Voraus — bei 1,875 MB dauert das länger als
+    // OTA_STALL_MS, und weil währenddessen kein Datenblock ankommt, hat der
+    // Wächter weiter unten die eigene Übertragung abgeschossen.
+    // contentLength ist die Bruttogröße samt Multipart-Rahmen, also ein
+    // paar hundert Byte zu groß; gelöscht wird ohnehin sektorweise.
+    size_t erwartet = request->contentLength();
+    if (!Update.begin(erwartet ? erwartet : UPDATE_SIZE_UNKNOWN)) {
+      otaFail(Update.errorString());
+      return;
+    }
+
+    // Nach dem Löschen noch einmal stellen: das Erase zählt nicht als
+    // Stillstand, es ist Arbeit.
+    otaLastChunk = millis();
+  }
+
+  if (!otaActive) return;          // nach einem Fehler den Rest verwerfen
+  otaLastChunk = millis();
+
+  if (len && Update.write(data, len) != len) {
+    otaFail(Update.errorString());
+    return;
+  }
+
+  if (final) {
+    if (!Update.end(true)) {
+      otaFail(Update.errorString());
+      return;
+    }
+    otaActive = false;
+    Serial.printf("[OTA] fertig, %u Byte geschrieben\n",
+                  (unsigned)(index + len));
+  }
+}
+
+// Antwort und Neustart. Der Neustart geht über dasselbe Flag wie nach einer
+// WLAN-Änderung: loop() wirft vorher die Ausgänge ab und lässt der Antwort
+// Zeit, den Socket zu verlassen.
+void handleUpdateDone(AsyncWebServerRequest *request) {
+  if (otaError[0]) {
+    request->send(400, "application/json",
+                  String("{\"ok\":false,\"error\":\"") + jsonEscape(otaError) + "\"}");
+    return;
+  }
+  if (!Update.isFinished()) {
+    request->send(400, "application/json",
+                  "{\"ok\":false,\"error\":\"Übertragung unvollständig\"}");
+    return;
+  }
+  request->send(200, "application/json", "{\"ok\":true}");
+  restartRequested   = true;
+  restartRequestedAt = millis();
+}
+
 // ======================= Statische Dateien =======================
 // Eine Stelle für alle vier. Vorher standen hier vier Kopien desselben
 // Musters, die schon auseinandergelaufen waren: Cache-Header gab es nur beim
@@ -1286,23 +1437,34 @@ void sendStatic(AsyncWebServerRequest *request, const char* path,
   request->send(response);
 }
 
+// Liefert eine einkompilierte, gzip-gepackte Datei aus include/web_assets.h.
+// beginResponse_P liest direkt aus dem Flash -- anders als bei generatePage()
+// landet hier nichts im Heap.
+//
+// Kein langes Caching: CSS und JS aendern sich mit der Firmware, und nach
+// einem Update soll der Browser die neue Fassung holen statt die alte aus
+// seinem Zwischenspeicher zu zeigen.
+void sendEmbedded(AsyncWebServerRequest *request, const uint8_t* data,
+                  size_t len, const char* type) {
+  AsyncWebServerResponse *response = request->beginResponse_P(200, type, data, len);
+  response->addHeader("Content-Encoding", "gzip");
+  response->addHeader("Cache-Control", "no-cache");
+  request->send(response);
+}
+
 // Logos tragen einen Monat Cache, CSS und JavaScript nicht: die ändern sich
 // mit jeder Firmware, und ein zäher Cache war hier schon einmal die Ursache
 // für scheinbar nicht ankommende Änderungen.
 void handleCSS(AsyncWebServerRequest *request) {
-  sendStatic(request, "/style.min.css", "text/css");
+  sendEmbedded(request, STYLE_MIN_CSS_GZ, STYLE_MIN_CSS_GZ_LEN, "text/css");
 }
 
 void handleScript(AsyncWebServerRequest *request) {
-  sendStatic(request, "/script.js", "application/javascript");
+  sendEmbedded(request, SCRIPT_JS_GZ, SCRIPT_JS_GZ_LEN, "application/javascript");
 }
 
 void handleLogo192(AsyncWebServerRequest *request) {
   sendStatic(request, "/logo-192.png", "image/png", 2592000);
-}
-
-void handleLogo512(AsyncWebServerRequest *request) {
-  sendStatic(request, "/logo-512.png", "image/png", 2592000);
 }
 
 void handleManifest(AsyncWebServerRequest *request) {
@@ -1316,8 +1478,7 @@ void handleManifest(AsyncWebServerRequest *request) {
     "theme_color": "#14161a",
     "background_color": "#14161a",
     "icons": [
-      { "src": "logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-      { "src": "logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+      { "src": "logo-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" }
     ]
   })";
   request->send(200, "application/manifest+json", manifest);
@@ -1464,12 +1625,13 @@ void setup() {
   server.on("/style.css", HTTP_GET, handleCSS);
   server.on("/script.js", HTTP_GET, handleScript);
   server.on("/logo-192.png", HTTP_GET, handleLogo192);
-  server.on("/logo-512.png", HTTP_GET, handleLogo512);
   server.on("/remote/config", HTTP_GET,  handleRemoteConfig);
   server.on("/remote/save",   HTTP_POST, handleRemoteSave);
   server.on("/remote/scan",   HTTP_GET,  handleRemoteScan);
   server.on("/remote/scan",   HTTP_POST, handleRemoteScan);
   server.on("/remote/action", HTTP_POST, handleRemoteAction);
+  server.on("/update/info", HTTP_GET, handleUpdateInfo);
+  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.begin();
 
   // Einmal messen, BEVOR die erste LED-Szene gewählt wird. Sonst steht
@@ -1532,11 +1694,18 @@ void loop() {
   // Batterieschutz: nach Ruhezeit in den Tiefschlaf. Geprueft wird auch,
   // wenn nichts brennt — gerade der vergessene Leerlauf ist der teure Fall.
   static unsigned long lastShutoffCheck = 0;
-  if (shutoffMinutes > 0 && millis() - lastShutoffCheck > 1000) {
+  if (shutoffMinutes > 0 && !otaActive && millis() - lastShutoffCheck > 1000) {
     lastShutoffCheck = millis();
     if (millis() - lastSwitchActivity > (unsigned long)shutoffMinutes * 60000UL) {
       enterDeepSleep();    // kehrt nicht zurueck
     }
+  }
+
+  // Bricht der Browser mitten im Upload weg, kommt kein abschliessender
+  // Aufruf mehr. Ohne diesen Waechter blieben otaActive und damit die
+  // ausgesetzte Ruheabschaltung bis zum naechsten Neustart stehen.
+  if (otaActive && millis() - otaLastChunk > OTA_STALL_MS) {
+    otaFail("Verbindung während der Übertragung abgebrochen");
   }
 
   // Akku alle 30 Sekunden aktualisieren

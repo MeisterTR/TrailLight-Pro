@@ -193,6 +193,10 @@ font:600 14px/1 var(--ff);letter-spacing:.04em;cursor:pointer;
 transition:background .12s}
 .mdc-button:hover{background:var(--surface-3)}
 .mdc-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* Gesperrt sah bisher aus wie bedienbar -- der Aktualisieren-Knopf
+   bleibt es, bis eine Datei gewaehlt ist. */
+.mdc-button:disabled{opacity:.45;cursor:not-allowed}
+.mdc-button:disabled:hover{background:var(--surface-2)}
 .mdc-button.primary{background:var(--accent);color:var(--ink);
 border-color:var(--accent)}
 .mdc-button.danger{background:var(--danger-bg);color:var(--danger);

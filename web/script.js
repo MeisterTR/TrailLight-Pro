@@ -161,6 +161,7 @@ function openSettings() {
   showModal('settingsModal');
   loadRemoteConfig();
   startRemotePolling();
+  loadUpdateSection();
 }
 
 function closeModal() {
@@ -798,4 +799,147 @@ if('serviceWorker' in navigator) {
       .then(reg => console.log('Service Worker registriert:', reg))
       .catch(err => console.log('Service Worker Registrierung fehlgeschlagen:', err));
   });
+}
+
+// ===================== Firmware-Aktualisierung =========================
+// Derselbe Weg wie bei der CCU3: die fertige firmware.bin wird von Hand
+// geholt und hier hochgeladen. Das Gerät lädt nichts selbst — dafür
+// bräuchte es TLS-Wurzelzertifikate im Flash, die irgendwann ablaufen.
+const UPDATE_INDEX = 'https://tlp.i-rensen.de/versions.json';
+
+let updateInfo = null;
+
+function loadUpdateSection() {
+  fetch('/update/info')
+    .then(r => r.json())
+    .then(info => {
+      updateInfo = info;
+      renderUpdateSection(info);
+      checkLatestVersion(info.version);
+    })
+    .catch(() => {
+      const s = document.getElementById('updateSection');
+      if (s) s.innerHTML =
+        '<p style="text-align:center;color:var(--danger);font-size:13px;">' +
+        'Firmware-Angaben nicht lesbar</p>';
+    });
+}
+
+function renderUpdateSection(info) {
+  const section = document.getElementById('updateSection');
+  if (!section) return;
+
+  // Ohne zweiten App-Slot kann das Gerät gar nicht aktualisiert werden.
+  // Das gehoert an den Anfang, nicht hinter einen fehlgeschlagenen Upload.
+  const warnung = info.possible ? '' :
+    '<p style="text-align:center;color:var(--danger);font-size:13px;margin:0 0 12px;">' +
+    'Diese Firmware liegt auf einer Partitionstabelle ohne zweiten App-Slot. ' +
+    'Aktualisieren geht nur über Kabel.</p>';
+
+  section.innerHTML =
+    '<h3 style="color:var(--accent);text-align:center;margin-bottom:12px;">Firmware</h3>' +
+    warnung +
+    '<div style="text-align:center;font-size:14px;margin-bottom:6px;">' +
+      'Installiert: <b>' + info.version + '</b></div>' +
+    '<p id="updateLatest" style="text-align:center;font-size:13px;color:var(--muted);margin:0 0 14px;">' +
+      'prüfe auf neue Version …</p>' +
+    '<input type="file" id="updateFile" accept=".bin,application/octet-stream" ' +
+      'style="display:none;" onchange="updateFilePicked()">' +
+    '<button class="mdc-button" onclick="document.getElementById(\'updateFile\').click()" ' +
+      (info.possible ? '' : 'disabled ') + 'style="margin-bottom:10px;">' +
+      '<span class="mdc-button__label">Firmware-Datei wählen</span></button>' +
+    '<p id="updateChosen" style="text-align:center;font-size:13px;color:var(--muted);margin:0 0 10px;"></p>' +
+    '<div id="updateBar" style="display:none;height:8px;border-radius:4px;' +
+      'background:var(--surface-2,#222);overflow:hidden;margin-bottom:10px;">' +
+      '<div id="updateBarFill" style="height:100%;width:0%;background:var(--accent);' +
+      'transition:width .2s;"></div></div>' +
+    '<button class="mdc-button primary" id="updateStart" onclick="startFirmwareUpload()" ' +
+      'disabled style="margin-bottom:6px;">' +
+      '<span class="mdc-button__label">Aktualisierung starten</span></button>' +
+    '<p id="updateMsg" style="text-align:center;font-size:13px;margin:6px 0 0;"></p>';
+}
+
+// versions.json liegt auf GitHub Pages und schickt
+// Access-Control-Allow-Origin: *, laesst sich also direkt lesen.
+// Im AP-Modus gibt es kein Internet — dann bleibt es bei der Meldung.
+function checkLatestVersion(installed) {
+  const el = () => document.getElementById('updateLatest');
+  fetch(UPDATE_INDEX, { cache: 'no-store' })
+    .then(r => r.json())
+    .then(idx => {
+      const e = el();
+      if (!e) return;
+      const latest = idx.latest || '';
+      if (!latest) { e.textContent = 'keine Versionsliste gefunden'; return; }
+      // Das Schema 2026.09.0300 ist lexikografisch zugleich chronologisch.
+      if (latest > installed) {
+        e.innerHTML = 'Neuer verfügbar: <b>' + latest + '</b> — ' +
+          '<a href="https://tlp.i-rensen.de/' + latest + '/firmware.bin" ' +
+          'style="color:var(--accent);">firmware.bin laden</a>';
+        e.style.color = 'var(--warn)';
+      } else {
+        e.textContent = 'aktuell (neueste veröffentlichte: ' + latest + ')';
+      }
+    })
+    .catch(() => {
+      const e = el();
+      if (e) e.textContent = 'Abgleich nicht möglich (keine Internetverbindung)';
+    });
+}
+
+function updateFilePicked() {
+  const f = document.getElementById('updateFile').files[0];
+  const chosen = document.getElementById('updateChosen');
+  const start = document.getElementById('updateStart');
+  if (!f) { chosen.textContent = ''; start.disabled = true; return; }
+  chosen.textContent = f.name + ' (' + (f.size / 1024).toFixed(0) + ' KB)';
+  start.disabled = !(updateInfo && updateInfo.possible);
+}
+
+function startFirmwareUpload() {
+  const f = document.getElementById('updateFile').files[0];
+  if (!f) return;
+  vibrate(30);
+
+  const bar = document.getElementById('updateBar');
+  const fill = document.getElementById('updateBarFill');
+  const msg = document.getElementById('updateMsg');
+  const start = document.getElementById('updateStart');
+
+  bar.style.display = 'block';
+  start.disabled = true;
+  msg.style.color = 'var(--muted)';
+  msg.textContent = 'übertrage … Gerät jetzt nicht ausschalten';
+
+  // fetch() kennt keinen Upload-Fortschritt, XHR schon — und bei 1,3 MB
+  // ueber WLAN will man sehen, dass etwas passiert.
+  const form = new FormData();
+  form.append('firmware', f, f.name);
+
+  const xhr = new XMLHttpRequest();
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) fill.style.width = (e.loaded / e.total * 100) + '%';
+  };
+  xhr.onload = () => {
+    let antwort = {};
+    try { antwort = JSON.parse(xhr.responseText); } catch (e) { /* leer */ }
+    if (xhr.status === 200 && antwort.ok) {
+      fill.style.width = '100%';
+      msg.style.color = 'var(--ok)';
+      msg.textContent = 'geschrieben — das Gerät startet neu';
+      showRestartNotice('Firmware aktualisiert');
+      setTimeout(() => location.reload(), 15000);
+    } else {
+      msg.style.color = 'var(--danger)';
+      msg.textContent = antwort.error || ('fehlgeschlagen (HTTP ' + xhr.status + ')');
+      start.disabled = false;
+    }
+  };
+  xhr.onerror = () => {
+    msg.style.color = 'var(--danger)';
+    msg.textContent = 'Verbindung abgebrochen';
+    start.disabled = false;
+  };
+  xhr.open('POST', '/update');
+  xhr.send(form);
 }

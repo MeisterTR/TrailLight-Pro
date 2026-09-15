@@ -4,5 +4,6 @@
 .vscode/launch.json
 .vscode/ipch
 
+
 # Erzeugt von tools/gzip_assets.py aus web/
-data/*.gz
+include/web_assets.h
