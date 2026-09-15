@@ -683,16 +683,22 @@ der Wert ist dann bedeutungslos.
   festen Watt-Tabelle aus `outputPins[]`. Ein Anhänger mit Masseschluss —
   also genau der Grund, warum man ihn prüft — wird durchgeschaltet, ohne
   dass die Firmware etwas bemerkt. Dafür bräuchte es Shunts in der Hardware.
-- **Die Startseite braucht rund 10,6 KB am Stück.** Sie entsteht durch
+- **Die Startseite braucht rund 10,7 KB am Stück.** Sie entsteht durch
   Verkettung und wird für die Antwort noch einmal kopiert — rund 21 KB je
-  gleichzeitigem Abruf. Gemessen: ein vollständiger Seitenaufbau (Seite,
-  CSS, JavaScript, Logo) und drei Geräte nebeneinander laufen sauber; bei
-  zehn parallelen Abrufen der Startseite kommen zwei bis drei **503**. Das
-  ist die ehrliche Variante — früher kam HTTP 200 mit stillschweigend
-  abgeschnittener Seite. Die Schwelle wandert mit der Seitengröße: als die
-  Reiter im Einstellungsdialog dazukamen, wuchs sie um 1,25 KB und das
-  genügte. Der eigentliche Fix wäre ein Template in `PROGMEM` oder
-  `beginChunkedResponse()`, was die Spitze auf etwa 1 KB drückt.
+  gleichzeitigem Abruf. Für den Betrieb reicht das: gemessen laufen zwei
+  parallele Seitenabrufe (20 von 20) und zwei Browser mit je Seite, CSS,
+  JavaScript und Logo (24 von 24) ohne einen einzigen Fehlschlag, und mehr
+  als ein bis zwei gleichzeitige Zugriffe gibt es an einem Prüfgerät nicht.
+  Erst bei rund zehn parallelen Abrufen der Startseite kommen **503** — die
+  ehrliche Variante, denn früher kam HTTP 200 mit stillschweigend
+  abgeschnittener Seite.
+
+  Zu beachten bleibt nur `PAGE_RESERVE` in
+  [`src/main.cpp`](src/main.cpp): Der Wert muss über der Seitengröße
+  bleiben, sonst vergrößert `String` mitten im Aufbau nach. Als die Reiter
+  dazukamen, wuchs die Seite um 1,4 KB und lief über die damaligen 10240
+  hinaus. Ein Template in `PROGMEM` oder `beginChunkedResponse()` drückte
+  die Spitze auf etwa 1 KB — lohnt sich bei dieser Nutzung aber nicht.
 
 ---
 
