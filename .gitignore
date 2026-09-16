@@ -7,3 +7,7 @@
 
 # Erzeugt von tools/gzip_assets.py aus web/
 include/web_assets.h
+
+# Von Python beim Import von tools/ angelegt
+__pycache__/
+*.pyc

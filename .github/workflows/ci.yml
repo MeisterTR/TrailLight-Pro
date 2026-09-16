@@ -30,6 +30,13 @@ jobs:
       - name: Decoder-Test
         run: pio test -e native
 
+      # Rauchprobe: release_notes.py laeuft sonst erst beim Release, ein
+      # Tippfehler faende sich also genau dann, wenn er am meisten stoert.
+      # Ohne Tags (fetch-depth 1) faellt das Skript auf die letzten Commits
+      # zurueck -- fuer den Zweck reicht das.
+      - name: Release-Text laesst sich erzeugen
+        run: python tools/release_notes.py > /dev/null
+
   build:
     name: Firmware und Dateisystem
     runs-on: ubuntu-latest

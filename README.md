@@ -33,6 +33,7 @@ Kennzeichnung, links eine LED, die den Zustand auch aus dem Augenwinkel zeigt.
 - [Konfigurationsspeicher](#konfigurationsspeicher)
 - [Projektaufbau](#projektaufbau)
 - [Bauen und Flashen](#bauen-und-flashen)
+- [Release veröffentlichen](#release-veröffentlichen)
 - [Test ohne Hardware](#test-ohne-hardware)
 - [Fehlersuche](#fehlersuche)
 - [Bekannte Grenzen](#bekannte-grenzen)
@@ -525,9 +526,11 @@ src/tlp_ble.cpp         BLE: Scan, Verbindung, Bonding, Reconnect, Belegung
 include/tlp_ble.h       Schnittstelle dazu
 include/tlp_remote.h    Tastenerkennung -- reine Logik, ohne BLE und Hardware
 web/                    Quellen der Weboberfläche (CSS, JavaScript)
-data/                   was ins SPIFFS wandert: Logos, dazu die erzeugten .gz
+data/                   was ins SPIFFS wandert -- nur noch logo-192.png
 test/test_decoder/      Host-Test der Tastenerkennung
-tools/gzip_assets.py    packt web/ vor dem buildfs gzip-komprimiert nach data/
+tools/gzip_assets.py    packt web/ vor jedem Build in include/web_assets.h
+tools/release_notes.py  erzeugt den Release-Text aus FW_VERSION und der Historie
+tools/make_installer.py sortiert eine Version ins Installer-Repo ein
 docs/                   Hardware-Dokumentation und Screenshots
 ```
 
@@ -587,6 +590,61 @@ lib_deps =
 Manche Platinen (etwa mit externem FTDI ohne Reset-Beschaltung) lassen sich
 nicht automatisch umschalten. Dann bei `Connecting......` die **BOOT-Taste
 halten**, kurz **EN/RST** antippen, BOOT loslassen.
+
+---
+
+## Release veröffentlichen
+
+Ein Knopf, kein Handgriff drumherum:
+
+1. `FW_VERSION` in [`src/main.cpp`](src/main.cpp) hochzählen, committen, pushen
+2. **Actions → „Release veröffentlichen" → Run workflow**
+
+Der Lauf ([`release.yml`](.github/workflows/release.yml)) macht den Rest:
+
+| Schritt | |
+|---|---|
+| Version lesen | aus `FW_VERSION` — sie ist die Quelle, der Tag folgt ihr |
+| Tag prüfen | gibt es ihn schon, bricht der Lauf ab, **bevor** gebaut wird |
+| Decoder-Test | scheitert er, entsteht kein Release |
+| Bauen | Firmware und Dateisystem |
+| Text erzeugen | [`tools/release_notes.py`](tools/release_notes.py) |
+| Tag setzen | annotiert, auf dem gebauten Stand |
+| Release anlegen | mit Text und den vier Binaries |
+| Installer nachziehen | neue Version auf <https://tlp.i-rensen.de/> |
+
+Zwei Eingaben gibt es, beide freiwillig: eine **Überschrift** für die erste
+Zeile, und **Entwurf** — dann entsteht das Release ungelistet zum Gegenlesen,
+und der Installer bleibt außen vor, bis du es veröffentlichst.
+
+### Warum der Tag der Version folgt und nicht umgekehrt
+
+`2026.09.0300` war einmal doppelt vergeben: einmal vor und einmal nach dem
+Asset-Umbau, zwei verschiedene Binaries unter einer Nummer. Die
+Update-Funktion im Gerät vergleicht Versionsstrings — sie kann die zwei
+nicht auseinanderhalten. Deshalb liest der Workflow `FW_VERSION` und legt
+sich quer, wenn der Tag bereits existiert.
+
+### Was im Release-Text steht
+
+Erzeugt aus der Historie seit dem letzten Tag: jeder Commit mit Betreff und
+vollständigem Rumpf, dazu die Dateigrößen und der Vergleichslink.
+
+Davor steht eine Anleitung zum Einspielen, und die richtet sich nach dem,
+was sich tatsächlich geändert hat:
+
+- **Hat die Partitionstabelle gewechselt**, sagt der Text, dass diese
+  Version einmalig ein Kabel braucht — ein Tabellenwechsel lässt sich nicht
+  über OTA einspielen.
+- **Hat sich etwas in `data/` geändert**, weist er zusätzlich auf
+  `uploadfs` hin.
+- **Sonst** beschreibt er den normalen Weg über ⚙️ → *Update*.
+
+Den Text vorher ansehen, ohne etwas zu veröffentlichen:
+
+```bash
+python tools/release_notes.py
+```
 
 ---
 

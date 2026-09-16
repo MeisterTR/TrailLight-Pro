@@ -75,19 +75,20 @@ Die Seite liegt danach unter `https://tlp.i-rensen.de/`.
 
 1. `FW_VERSION` in [src/main.cpp](src/main.cpp) hochzählen
 2. Committen und pushen
-3. Auf GitHub ein Release veröffentlichen, Tag passend zur `FW_VERSION`
-   (`v` davor ist erlaubt, wird abgeschnitten)
+3. **Actions → „Release veröffentlichen" → Run workflow**
 
-Der Rest läuft von selbst:
+Mehr ist es nicht — Tag, Release-Text und Installer entstehen im Lauf. Was
+dabei passiert, steht in
+[README → Release veröffentlichen](README.md#release-veröffentlichen).
 
-- Firmware und Dateisystem werden gebaut
-- Eine neue Version landet im Installer-Repo, ältere bleiben erhalten
-- `manifest.json` in der Wurzel zeigt auf die neueste Version
-- `versions.json` speist die Auswahl auf der Seite
-- Die Binaries hängen zusätzlich am Release
+Der Tag wird aus `FW_VERSION` gesetzt, nicht umgekehrt. Gibt es ihn schon,
+bricht der Lauf ab, bevor irgendetwas gebaut wird: Zwei verschiedene
+Binaries unter einer Nummer kann die Update-Funktion im Gerät nicht
+auseinanderhalten.
 
-Weicht der Tag von `FW_VERSION` ab, warnt der Lauf und nimmt `FW_VERSION` —
-das ist die Version, die das Gerät selbst meldet.
+> Ein von Hand auf GitHub angelegtes Release funktioniert weiterhin — der
+> Installer-Workflow hört nach wie vor auf `release: published`. Dann fehlen
+> allerdings der erzeugte Text und die Sperre gegen doppelte Nummern.
 
 ---
 

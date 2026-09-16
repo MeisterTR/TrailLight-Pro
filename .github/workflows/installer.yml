@@ -10,9 +10,26 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  # Aufruf aus release.yml. Noetig, weil ein Release, das der eingebaute
+  # GITHUB_TOKEN anlegt, keine weiteren Workflows startet -- auf das
+  # release-Ereignis allein waere kein Verlass.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release-Tag, nur zur Kontrolle gegen FW_VERSION'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      INSTALLER_TOKEN:
+        required: true
 
 env:
   INSTALLER_REPO: MeisterTR/TL1-installer
+  # Eine Quelle fuer den Tag, egal ueber welchen der drei Wege der Lauf
+  # gestartet wurde. Bei workflow_dispatch bleibt er leer -- make_installer.py
+  # nimmt die Nummer dann ohnehin aus FW_VERSION.
+  TAG: ${{ inputs.tag || github.event.release.tag_name || '' }}
 
 jobs:
   build:
@@ -73,7 +90,7 @@ jobs:
         run: |
           python tools/make_installer.py \
             --repo installer-repo \
-            --tag "${{ github.event.release.tag_name }}"
+            --tag "$TAG"
 
       - name: Installer-Seite mitliefern
         # CNAME hält die eigene Domain fest. GitHub legt die Datei beim Setzen
@@ -92,18 +109,20 @@ jobs:
           if git diff --cached --quiet; then
             echo "Keine Änderungen — diese Version liegt bereits vor."
           else
-            git commit -m "TrailLight Pro ${{ github.event.release.tag_name || 'manueller Lauf' }}"
+            git commit -m "TrailLight Pro ${TAG:-manueller Lauf}"
             # HEAD:main statt nur 'git push': funktioniert auch dann, wenn im
             # Zielrepo noch kein Branch existiert und kein Upstream gesetzt ist.
             git push origin HEAD:main
           fi
 
+      # Beim Aufruf aus release.yml haengen die Dateien schon am Release --
+      # --clobber macht den Lauf trotzdem unschaedlich.
       - name: Binaries an das Release hängen
-        if: github.event_name == 'release'
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
+          gh release upload "$TAG" \
             .pio/build/lolin32/firmware.bin \
             .pio/build/lolin32/spiffs.bin \
             .pio/build/lolin32/bootloader.bin \

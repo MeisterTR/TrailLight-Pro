@@ -1,0 +1,162 @@
+name: Release veröffentlichen
+
+# Ein Knopf für alles: prüfen, bauen, taggen, Release mit Text anlegen und
+# den Installer nachziehen. Die Versionsnummer kommt aus FW_VERSION in
+# src/main.cpp — sie ist die Quelle, der Tag folgt ihr.
+#
+# Bewusst NUR von Hand auslösbar. In diesem Projekt wird die Version bei
+# jeder Änderung hochgezählt; ein Release je Commit wäre Lärm. Der Knopf
+# steht unter Actions → "Release veröffentlichen" → "Run workflow".
+#
+# Vorher lokal ansehen, was im Text stehen wird:
+#     python tools/release_notes.py
+
+on:
+  workflow_dispatch:
+    inputs:
+      headline:
+        description: 'Ein Satz ganz oben (optional)'
+        required: false
+        default: ''
+      entwurf:
+        description: 'Als Entwurf anlegen, zum Gegenlesen vor dem Veröffentlichen'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Bauen, taggen, veröffentlichen
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # fetch-depth: 0 ist Pflicht. Ohne die vollständige Historie kennt der
+      # Runner weder die Tags noch den Bereich für die Änderungsliste, und
+      # release_notes.py fände keinen Vorgänger.
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version lesen
+        id: version
+        run: |
+          V=$(sed -n 's/.*FW_VERSION[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' src/main.cpp | head -1)
+          if [ -z "$V" ]; then
+            echo "::error::FW_VERSION nicht in src/main.cpp gefunden."
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
+
+      # Die Sperre, an der es schon einmal gefehlt hat: 2026.09.0300 wurde
+      # zweimal vergeben, einmal vor und einmal nach dem Asset-Umbau. Zwei
+      # verschiedene Binaries unter einer Nummer kann die Update-Funktion
+      # nicht auseinanderhalten.
+      - name: Tag darf es noch nicht geben
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+            echo "::error::Tag $V existiert bereits. FW_VERSION in src/main.cpp hochzählen."
+            exit 1
+          fi
+          echo "Tag $V ist frei."
+
+      - name: Python bereitstellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: PlatformIO-Pakete aus dem Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: PlatformIO installieren
+        run: pip install --upgrade platformio
+
+      # Sperre vor allem Weiteren: Was hier herauskommt, ist über
+      # tlp.i-rensen.de sofort flashbar und über die Update-Funktion sofort
+      # einspielbar.
+      - name: Decoder-Test
+        run: pio test -e native
+
+      - name: Firmware bauen
+        run: pio run -e lolin32
+
+      - name: Dateisystem bauen
+        run: pio run -e lolin32 -t buildfs
+
+      # Erst nach dem Bauen: Das Skript nimmt die Dateigrößen aus
+      # .pio/build/lolin32 mit in den Text.
+      - name: Release-Text erzeugen
+        # Die Überschrift kommt über die Umgebung, nicht als ${{ }} mitten in
+        # die Shell-Zeile: Sie ist freie Eingabe. Ein Anführungszeichen darin
+        # bräche den Aufruf, ein Semikolon hinge einen zweiten Befehl an.
+        env:
+          HEADLINE: ${{ inputs.headline }}
+        run: |
+          python tools/release_notes.py \
+            --headline "$HEADLINE" \
+            -o release-notes.md
+          echo "----- erzeugter Text -----"
+          cat release-notes.md
+
+      - name: Tag setzen
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$V" -m "TrailLight Pro $V"
+          git push origin "refs/tags/$V"
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          ENTWURF=""
+          if [ "${{ inputs.entwurf }}" = "true" ]; then ENTWURF="--draft"; fi
+          gh release create "$V" \
+            --title "TrailLight Pro $V" \
+            --notes-file release-notes.md \
+            --verify-tag $ENTWURF \
+            .pio/build/lolin32/firmware.bin \
+            .pio/build/lolin32/spiffs.bin \
+            .pio/build/lolin32/bootloader.bin \
+            .pio/build/lolin32/partitions.bin
+
+      - name: Zusammenfassung
+        run: |
+          {
+            echo "### Release ${{ steps.version.outputs.version }}"
+            echo ""
+            if [ "${{ inputs.entwurf }}" = "true" ]; then
+              echo "Als **Entwurf** angelegt — erst nach dem Veröffentlichen sichtbar."
+            fi
+            echo "[Zur Release-Seite](${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.version.outputs.version }})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Direkter Aufruf statt Verlass auf das release-Ereignis: Ein Release, das
+  # der eingebaute GITHUB_TOKEN anlegt, startet laut GitHub keine weiteren
+  # Workflows — installer.yml könnte sonst stumm bleiben. workflow_call ist
+  # ein Job-Aufruf und hängt an keinem Ereignis.
+  #
+  # Läuft installer.yml wegen des Ereignisses doch zusätzlich an, schadet es
+  # nicht: Liegt die Version im Zielrepo schon, committet er nichts.
+  installer:
+    name: Installer nachziehen
+    needs: release
+    if: ${{ !inputs.entwurf }}
+    uses: ./.github/workflows/installer.yml
+    with:
+      tag: ${{ needs.release.outputs.version }}
+    secrets: inherit
