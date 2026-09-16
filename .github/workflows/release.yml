@@ -159,14 +159,31 @@ jobs:
       - name: Decoder-Test
         run: pio test -e native
 
+      # Jeder Bau-Schritt legt sein Ergebnis sofort beiseite.
+      #
+      # Grund: Auf dem Runner raeumt `pio run -t buildfs` das
+      # Bauverzeichnis leer und nimmt die Firmware-Artefakte mit.
+      # Beweis aus Lauf #2: release_notes.py listet nur, was es findet,
+      # und fand nach beiden Schritten allein spiffs.bin. Lokal unter
+      # Windows passiert das nicht, deshalb war es nicht
+      # reproduzierbar.
+      #
+      # Statt PlatformIOs Aufraeumverhalten nachzubilden, wird kopiert.
+      # Das haelt auch dann, wenn sich das Verhalten wieder aendert.
       - name: Firmware bauen
-        run: pio run -e lolin32
+        run: |
+          pio run -e lolin32
+          mkdir -p artefakte
+          cp .pio/build/lolin32/firmware.bin \
+             .pio/build/lolin32/bootloader.bin \
+             .pio/build/lolin32/partitions.bin artefakte/
 
       - name: Dateisystem bauen
-        run: pio run -e lolin32 -t buildfs
+        run: |
+          pio run -e lolin32 -t buildfs
+          mkdir -p artefakte
+          cp .pio/build/lolin32/spiffs.bin artefakte/
 
-      # Erst nach dem Bauen: Das Skript nimmt die Dateigrößen aus
-      # .pio/build/lolin32 mit in den Text.
       - name: Release-Text erzeugen
         # Die Überschrift kommt über die Umgebung, nicht als ${{ }} mitten in
         # die Shell-Zeile: Sie ist freie Eingabe. Ein Anführungszeichen darin
@@ -176,6 +193,7 @@ jobs:
         run: |
           python tools/release_notes.py \
             --headline "$HEADLINE" \
+            --build-dir artefakte \
             -o release-notes.md
           echo "----- erzeugter Text -----"
           cat release-notes.md
@@ -186,11 +204,11 @@ jobs:
       # Runner weg. Diese Zeilen halten es fest, bevor es darauf ankommt.
       - name: Bauergebnis pruefen
         run: |
-          echo "Inhalt von .pio/build/lolin32:"
-          ls -la .pio/build/lolin32/ || true
+          echo "Inhalt von artefakte/:"
+          ls -la artefakte/ || true
           FEHLT=""
           for f in firmware.bin spiffs.bin bootloader.bin partitions.bin; do
-            P="$GITHUB_WORKSPACE/.pio/build/lolin32/$f"
+            P="$GITHUB_WORKSPACE/artefakte/$f"
             if [ -f "$P" ]; then
               echo "  ok     $f  $(stat -c%s "$P") B"
             else
@@ -214,7 +232,7 @@ jobs:
           V: ${{ needs.pruefen.outputs.version }}
           ENTWURF: ${{ inputs.entwurf }}
         run: |
-          B="$GITHUB_WORKSPACE/.pio/build/lolin32"
+          B="$GITHUB_WORKSPACE/artefakte"
           ARGS=()
           [ "$ENTWURF" = "true" ] && ARGS+=(--draft)
           gh release create "$V"             --title "TrailLight Pro $V"             --notes-file release-notes.md             --target "$GITHUB_SHA"             "${ARGS[@]}"             "$B/firmware.bin"             "$B/spiffs.bin"             "$B/bootloader.bin"             "$B/partitions.bin"

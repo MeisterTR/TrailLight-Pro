@@ -68,11 +68,23 @@ jobs:
       - name: Decoder-Test
         run: pio test -e native
 
+      # Ergebnis sofort sichern: Auf dem Runner raeumt
+      # `pio run -t buildfs` das Bauverzeichnis leer und nimmt die
+      # Firmware-Artefakte mit. Siehe release.yml, dort ist der Fall
+      # am Protokoll von Lauf #2 belegt.
       - name: Firmware bauen
-        run: pio run -e lolin32
+        run: |
+          pio run -e lolin32
+          mkdir -p artefakte
+          cp .pio/build/lolin32/firmware.bin \
+             .pio/build/lolin32/bootloader.bin \
+             .pio/build/lolin32/partitions.bin artefakte/
 
       - name: Dateisystem bauen
-        run: pio run -e lolin32 -t buildfs
+        run: |
+          pio run -e lolin32 -t buildfs
+          mkdir -p artefakte
+          cp .pio/build/lolin32/spiffs.bin artefakte/
 
       - name: Installer-Repo auschecken
         # Klappt auch beim allerersten Lauf, wenn das Zielrepo noch völlig
@@ -90,6 +102,7 @@ jobs:
         run: |
           python tools/make_installer.py \
             --repo installer-repo \
+            --build-dir artefakte \
             --tag "$TAG"
 
       - name: Installer-Seite mitliefern
@@ -123,10 +136,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$TAG" \
-            .pio/build/lolin32/firmware.bin \
-            .pio/build/lolin32/spiffs.bin \
-            .pio/build/lolin32/bootloader.bin \
-            .pio/build/lolin32/partitions.bin \
+            artefakte/firmware.bin \
+            artefakte/spiffs.bin \
+            artefakte/bootloader.bin \
+            artefakte/partitions.bin \
             --clobber
 
       - name: Zusammenfassung
@@ -136,7 +149,7 @@ jobs:
             echo ""
             echo "| Datei | Größe |"
             echo "|---|---:|"
-            for f in .pio/build/lolin32/firmware.bin .pio/build/lolin32/spiffs.bin; do
+            for f in artefakte/firmware.bin artefakte/spiffs.bin; do
               printf "| %s | %s |\n" "$(basename $f)" "$(numfmt --to=iec-i --suffix=B $(stat -c%s $f))"
             done
             echo ""
