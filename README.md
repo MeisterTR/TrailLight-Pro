@@ -338,9 +338,15 @@ von Akkuschutz. Drei kurze Blinkzeichen der Status-LED zeigen den Übergang an.
 Nach dem ersten Flashen über Kabel braucht es keines mehr. Der Weg ist
 derselbe wie bei einer Homematic CCU3: Datei holen, Datei hochladen.
 
-1. **`firmware.bin` besorgen** — entweder selbst bauen (`pio run`, liegt
-   danach unter `.pio/build/lolin32/firmware.bin`) oder von
-   <https://tlp.i-rensen.de/> herunterladen.
+1. **`firmware.bin` besorgen** — auf <https://tlp.i-rensen.de/> Version
+   wählen und **firmware.bin laden**, oder selbst bauen (`pio run`, liegt
+   danach unter `.pio/build/lolin32/firmware.bin`). Der Download trägt die
+   Versionsnummer im Dateinamen, damit im Download-Ordner nicht mehrere
+   gleichnamige Dateien liegen.
+
+   Herunterladen geht in **jedem** Browser, auch auf dem Handy — anders
+   als das Flashen über Kabel, das Web Serial braucht und nur in Chrome
+   und Edge am Rechner läuft.
 2. **⚙️ → Reiter *Update*.** Dort stehen installierte Version und
    Erstellungsdatum, darunter der Abgleich mit der zuletzt
    veröffentlichten Fassung samt Download-Link. Im AP-Modus entfällt der
