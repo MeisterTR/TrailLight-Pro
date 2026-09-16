@@ -55,6 +55,8 @@ jobs:
 
       - name: Version lesen und entscheiden
         id: entscheidung
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           V=$(sed -n 's/.*FW_VERSION[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' src/main.cpp | head -1)
           if [ -z "$V" ]; then
@@ -69,21 +71,32 @@ jobs:
           NUM=$((10#${V##*.}))
           HANDBETRIEB="${{ github.event_name == 'workflow_dispatch' }}"
 
-          if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+          # Entscheidend ist das RELEASE, nicht der Tag. Ein Tag ohne
+          # Release ist der Rest eines abgebrochenen Laufs -- dann soll der
+          # naechste Versuch durchgehen, statt ihn fuer erledigt zu halten.
+          if gh release view "$V" >/dev/null 2>&1; then
             # Von Hand angestossen ist das ein Fehler: Es wurde ausdruecklich
             # ein Release verlangt, und zwei Binaries unter einer Nummer kann
             # die Update-Funktion im Geraet nicht auseinanderhalten.
             # Beim Push ist es der Normalfall -- etwa ein Doku-Commit nach
             # dem Release. Dann still weitergehen.
             if [ "$HANDBETRIEB" = "true" ]; then
-              echo "::error::Tag $V existiert bereits. FW_VERSION in src/main.cpp hochzählen."
+              echo "::error::Release $V gibt es bereits. FW_VERSION in src/main.cpp hochzählen."
               exit 1
             fi
             echo "freigabe=false" >> "$GITHUB_OUTPUT"
-            echo "### Kein Release" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "Tag \`$V\` gibt es schon." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "### Kein Release"
+              echo ""
+              echo "\`$V\` ist schon veröffentlicht."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+
+          # Tag ohne Release: Rest eines Laufs, der nach dem Taggen
+          # gescheitert ist. Weitermachen, aber sichtbar machen.
+          if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+            echo "::notice::Tag $V liegt schon vor, aber ohne Release — vermutlich ein abgebrochener Lauf. Es wird fortgesetzt."
           fi
 
           if [ "$HANDBETRIEB" = "true" ]; then
@@ -167,37 +180,54 @@ jobs:
           echo "----- erzeugter Text -----"
           cat release-notes.md
 
-      - name: Tag setzen
+      # Der erste Lauf ist genau hier gescheitert: "no matches found for
+      # .pio/build/lolin32/firmware.bin". Warum die Datei fehlte, liess sich
+      # hinterher nicht mehr feststellen -- das Bauverzeichnis ist mit dem
+      # Runner weg. Diese Zeilen halten es fest, bevor es darauf ankommt.
+      - name: Bauergebnis pruefen
         run: |
-          V="${{ needs.pruefen.outputs.version }}"
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$V" -m "TrailLight Pro $V"
-          git push origin "refs/tags/$V"
+          echo "Inhalt von .pio/build/lolin32:"
+          ls -la .pio/build/lolin32/ || true
+          FEHLT=""
+          for f in firmware.bin spiffs.bin bootloader.bin partitions.bin; do
+            P="$GITHUB_WORKSPACE/.pio/build/lolin32/$f"
+            if [ -f "$P" ]; then
+              echo "  ok     $f  $(stat -c%s "$P") B"
+            else
+              echo "::error::$f fehlt nach dem Bauen."
+              FEHLT=1
+            fi
+          done
+          [ -z "$FEHLT" ] || exit 1
 
+      # Kein vorheriges "git tag" mehr: Beim ersten Lauf war der Tag gesetzt
+      # und gepusht, dann scheiterte das Release -- zurueck blieb ein Tag
+      # ohne Release. Jetzt legt gh den Tag selbst an, auf dem gebauten
+      # Commit. Scheitert der Schritt, bleibt nichts zurueck.
+      #
+      # Absolute Pfade, weil gh die Dateiangaben selbst als Muster
+      # auswertet; ein relativer Pfad haengt daran, aus welchem Verzeichnis
+      # der Schritt startet.
       - name: Release anlegen
         env:
           GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.pruefen.outputs.version }}
+          ENTWURF: ${{ inputs.entwurf }}
         run: |
-          V="${{ needs.pruefen.outputs.version }}"
-          ENTWURF=""
-          if [ "${{ inputs.entwurf }}" = "true" ]; then ENTWURF="--draft"; fi
-          gh release create "$V" \
-            --title "TrailLight Pro $V" \
-            --notes-file release-notes.md \
-            --verify-tag $ENTWURF \
-            .pio/build/lolin32/firmware.bin \
-            .pio/build/lolin32/spiffs.bin \
-            .pio/build/lolin32/bootloader.bin \
-            .pio/build/lolin32/partitions.bin
+          B="$GITHUB_WORKSPACE/.pio/build/lolin32"
+          ARGS=()
+          [ "$ENTWURF" = "true" ] && ARGS+=(--draft)
+          gh release create "$V"             --title "TrailLight Pro $V"             --notes-file release-notes.md             --target "$GITHUB_SHA"             "${ARGS[@]}"             "$B/firmware.bin"             "$B/spiffs.bin"             "$B/bootloader.bin"             "$B/partitions.bin"
 
       - name: Zusammenfassung
+        env:
+          V: ${{ needs.pruefen.outputs.version }}
+          ENTWURF: ${{ inputs.entwurf }}
         run: |
-          V="${{ needs.pruefen.outputs.version }}"
           {
             echo "### Release $V"
             echo ""
-            if [ "${{ inputs.entwurf }}" = "true" ]; then
+            if [ "$ENTWURF" = "true" ]; then
               echo "Als **Entwurf** angelegt — erst nach dem Veröffentlichen sichtbar."
               echo ""
             fi
