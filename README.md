@@ -595,17 +595,33 @@ halten**, kurz **EN/RST** antippen, BOOT loslassen.
 
 ## Release veröffentlichen
 
-Ein Knopf, kein Handgriff drumherum:
+**Die Versionsnummer entscheidet.** Steht sie auf einem runden Zehner, wird
+beim nächsten Push auf `main` veröffentlicht — sonst nicht:
 
-1. `FW_VERSION` in [`src/main.cpp`](src/main.cpp) hochzählen, committen, pushen
-2. **Actions → „Release veröffentlichen" → Run workflow**
+| `FW_VERSION` | beim Push |
+|---|---|
+| `2026.09.0316` | nur CI |
+| `2026.09.0319` | nur CI |
+| `2026.09.0320` | **Release** |
+| `2026.09.0321` | nur CI |
+| `2026.09.0330` | **Release** |
+
+Damit bleibt die Entscheidung bei dir, ohne dass du dafür etwas anderes tun
+musst als beim Hochzählen kurz nachzudenken: Arbeitsstände laufen als
+`0321`, `0322`, `0323` durch, und wenn ein Stand raus soll, springst du auf
+`0330`.
+
+Soll doch einmal eine Zwischenversion veröffentlicht werden, geht das über
+**Actions → „Release veröffentlichen" → Run workflow** — von Hand angestoßen
+gilt die Zehnerregel nicht.
 
 Der Lauf ([`release.yml`](.github/workflows/release.yml)) macht den Rest:
 
 | Schritt | |
 |---|---|
 | Version lesen | aus `FW_VERSION` — sie ist die Quelle, der Tag folgt ihr |
-| Tag prüfen | gibt es ihn schon, bricht der Lauf ab, **bevor** gebaut wird |
+| Freigabe | runder Zehner, oder von Hand angestoßen |
+| Tag prüfen | gibt es ihn schon, passiert nichts weiter |
 | Decoder-Test | scheitert er, entsteht kein Release |
 | Bauen | Firmware und Dateisystem |
 | Text erzeugen | [`tools/release_notes.py`](tools/release_notes.py) |

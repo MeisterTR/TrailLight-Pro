@@ -73,18 +73,21 @@ Die Seite liegt danach unter `https://tlp.i-rensen.de/`.
 
 ## Ablauf bei jedem Release
 
-1. `FW_VERSION` in [src/main.cpp](src/main.cpp) hochzählen
-2. Committen und pushen
-3. **Actions → „Release veröffentlichen" → Run workflow**
+1. `FW_VERSION` in [src/main.cpp](src/main.cpp) hochzählen — **auf einen
+   runden Zehner**, wenn dieser Stand veröffentlicht werden soll
+   (`…0320`, `…0330`, …); sonst auf eine beliebige Zwischennummer
+2. Committen und auf `main` pushen
 
 Mehr ist es nicht — Tag, Release-Text und Installer entstehen im Lauf. Was
 dabei passiert, steht in
 [README → Release veröffentlichen](README.md#release-veröffentlichen).
 
 Der Tag wird aus `FW_VERSION` gesetzt, nicht umgekehrt. Gibt es ihn schon,
-bricht der Lauf ab, bevor irgendetwas gebaut wird: Zwei verschiedene
-Binaries unter einer Nummer kann die Update-Funktion im Gerät nicht
-auseinanderhalten.
+passiert beim Push nichts weiter — etwa bei einem Doku-Commit nach dem
+Release. Von Hand angestoßen bricht der Lauf dagegen ab, bevor irgendetwas
+gebaut wird: Dann wurde ausdrücklich ein Release verlangt, und zwei
+verschiedene Binaries unter einer Nummer kann die Update-Funktion im Gerät
+nicht auseinanderhalten.
 
 > Ein von Hand auf GitHub angelegtes Release funktioniert weiterhin — der
 > Installer-Workflow hört nach wie vor auf `release: published`. Dann fehlen
@@ -148,18 +151,18 @@ den Browsern aber als sicher, der Install-Button funktioniert also auch hier.
 die in `platformio.ini` unter `board_build.partitions` steht, und nimmt die
 Offsets von dort. Nichts ist hart kodiert.
 
-Aktuell (`huge_app.csv`):
+Aktuell (`min_spiffs.csv`, zwei App-Slots für OTA):
 
 | Datei | Offset |
 |---|---|
 | `bootloader.bin` | `0x1000` |
 | `partitions.bin` | `0x8000` |
 | `boot_app0.bin` | `0xE000` |
-| `firmware.bin` | `0x10000` |
-| `spiffs.bin` | `0x310000` |
+| `firmware.bin` | `0x10000` (app0; app1 liegt bei `0x1F0000`) |
+| `spiffs.bin` | `0x3D0000` |
 
-Beim Umstieg auf ein OTA-fähiges Schema rutscht nur das Dateisystem — das
-Script passt sich von allein an, hier ist nichts zu ändern.
+Der Installer schreibt immer nach `app0`. Welcher Slot danach läuft,
+entscheidet `otadata` — nach einem Erst-Flash ist das `app0`.
 
 Drei Werte stehen nicht in der Tabelle, weil sie dem Bootvorgang vorausgehen
 und im Script festliegen: Bootloader (`0x1000`), Partitionstabelle (`0x8000`)
@@ -187,13 +190,13 @@ außerdem gedrückte BOOT-Taste beim Verbindungsaufbau.
 
 ---
 
-## Was noch aussteht
+## Verhältnis zum Update über WLAN
 
-Der Installer löst den Erst-Flash. Für Updates über WLAN fehlen weiterhin:
+Der Installer löst den Erst-Flash, die Update-Funktion im Gerät alles
+danach. Beide brauchen einander: Der Wechsel auf `min_spiffs.csv` — die
+Voraussetzung für OTA überhaupt — lässt sich selbst nicht over-the-air
+einspielen, weil das neue Abbild in eine Partition müsste, die es auf dem
+alten Schema noch nicht gibt.
 
-- Umstieg auf ein Partitionsschema mit zwei App-Slots
-- Upload-Handler mit `Update.h` in der Weboberfläche
-- Ausgänge sicher abschalten, bevor geflasht wird
-
-Siehe die Notizen zu OTA — der Installer ist dafür die Voraussetzung, weil
-der Partitionswechsel selbst nicht over-the-air gehen kann.
+Ist das Schema einmal drauf, braucht es kein Kabel mehr:
+[README → Firmware aktualisieren](README.md#firmware-aktualisieren).
