@@ -497,6 +497,9 @@ function renderWifiList(networks) {
 
 let remoteCfg = null;
 let remotePollTimer = null;
+// Bauart, mit der der Block zuletzt aufgebaut wurde. Wechselt sie, muessen
+// die Tastennamen neu geholt werden.
+let remoteRenderedKind = null;
 let bleScanTimer = null;
 // Gehoert zum WLAN-Scan weiter oben. Fehlte diese Zeile, warf schon der
 // Lesezugriff in scanWifiNetworks() einen ReferenceError -- der Scan war
@@ -529,6 +532,17 @@ function updateRemoteStatus() {
     .then(r => r.json())
     .then(cfg => {
       remoteCfg = cfg;
+
+      // Die Bauart steht erst nach der ersten Verbindung fest, und mit ihr
+      // die Tastennamen. Aendert sie sich, muss der Block neu aufgebaut
+      // werden -- sonst stehen an den Auswahlfeldern die Namen der anderen
+      // Fernbedienung. Sonst wird bewusst NICHT neu gebaut, damit offene
+      // Auswahlfelder nicht wegspringen.
+      if (cfg.kind !== remoteRenderedKind) {
+        renderRemoteSection(cfg);
+        return;
+      }
+
       const chip = document.getElementById('remoteStatusChip');
       if (chip) applyRemoteStatusChip(chip, cfg);
 
@@ -575,6 +589,7 @@ function applyRemoteStatusChip(chip, cfg) {
 function renderRemoteSection(cfg) {
   const section = document.getElementById('remoteSection');
   if (!section) return;
+  remoteRenderedKind = cfg.kind;
 
   const options = id => cfg.actions.map(a =>
     '<option value="' + a.id + '"' + (a.id === id ? ' selected' : '') + '>' +
@@ -634,7 +649,11 @@ function renderRemoteSection(cfg) {
 
 function remoteDeviceLabel(cfg) {
   if (!cfg.mac) return 'nicht gekoppelt';
-  return (cfg.name ? cfg.name + ' — ' : '') + cfg.mac;
+  // Die Bauart erkennt das Geraet beim Verbinden an der Report Map. Sie
+  // steht hier, weil sie die Tastennamen darunter bestimmt: bei der
+  // Beauty-R1 sitzen die beiden unteren Tasten uebereinander.
+  const art = (cfg.kind && cfg.kind !== 'unbekannt') ? ' (' + cfg.kind + ')' : '';
+  return (cfg.name ? cfg.name + ' — ' : '') + cfg.mac + art;
 }
 
 function remoteAction(what) {

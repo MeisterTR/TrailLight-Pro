@@ -1,4 +1,11 @@
-/* tlp_ble.h — BLE-Anbindung der TrailLightPro-Fernbedienung.
+/* tlp_ble.h — BLE-Anbindung der Fernbedienung.
+ *
+ * Unterstuetzt zwei Bauarten, die beim Verbinden an ihrer Report Map
+ * auseinandergehalten werden: die TrailLightPro-Remote (meldet sich als
+ * Maus, include/tlp_remote.h) und die Beauty-R1 (meldet sich als Touchpad,
+ * include/beauty_remote.h). Beide haben sieben Tasten in derselben
+ * Reihenfolge, deshalb gibt es nach aussen nur EINEN Tastensatz und EINE
+ * Belegung — TlpButton ist hier der Tastenindex, nicht die Bauart.
  *
  * Kapselt Scan, Verbindung, Bonding, Reconnect und die Tastenbelegung.
  * Ergebnis ist eine Aktions-ID, die main.cpp auf die Ausgaenge umsetzt —
@@ -30,6 +37,17 @@ bool    isEnabled();
 String  addressString();        /* "aa:bb:cc:dd:ee:ff" oder "" */
 uint8_t addressType();
 String  remoteName();
+
+/* Erkannte Bauart, im Klartext: "TrailLightPro", "Beauty-R1" oder
+ * "unbekannt", solange noch nie eine Verbindung stand.                   */
+String  kindName();
+
+/* Tastenname der ERKANNTEN Bauart. Beide Fernbedienungen haben dieselben
+ * sieben Tasten, nur sitzen die beiden unteren bei der Beauty-R1
+ * uebereinander statt nebeneinander — die Beschriftung unterscheidet
+ * sich, der Index nicht. Immer diese Funktion nehmen, nicht
+ * tlpButtonName() direkt.                                                */
+const char* buttonName(TlpButton button);
 
 /* Belegung: button 1..TLP_BUTTON_COUNT (TLP_HOCH .. TLP_UNTEN_RECHTS). */
 uint8_t mappingFor(TlpButton button);

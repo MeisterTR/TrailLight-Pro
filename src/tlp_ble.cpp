@@ -2,7 +2,22 @@
 
 #include <EEPROM.h>
 #include <NimBLEDevice.h>
+#include "beauty_remote.h"
 #include "tlp_eeprom.h"
+
+/* Beide Decoder liefern denselben Tastensatz in derselben Reihenfolge.
+ * Nur deshalb genuegt EINE Belegung im EEPROM und EIN Enum nach aussen;
+ * die Beauty-Taste wird schlicht auf den gleichen Index gecastet.        */
+static_assert((int)BR1_HOCH        == (int)TLP_HOCH        &&
+              (int)BR1_UNTEN       == (int)TLP_UNTEN       &&
+              (int)BR1_LINKS       == (int)TLP_LINKS       &&
+              (int)BR1_RECHTS      == (int)TLP_RECHTS      &&
+              (int)BR1_MITTE       == (int)TLP_MITTE       &&
+              (int)BR1_UNTEN_OBEN  == (int)TLP_UNTEN_LINKS &&
+              (int)BR1_UNTEN_UNTEN == (int)TLP_UNTEN_RECHTS,
+              "Die Tastenreihenfolge der beiden Fernbedienungen ist auseinandergelaufen");
+static_assert(BR1_BUTTON_COUNT == TLP_BUTTON_COUNT,
+              "Beide Fernbedienungen muessen gleich viele Tasten haben");
 
 // ======================= EEPROM-Layout ==================================
 // Die Adressen stehen in include/tlp_eeprom.h, gemeinsam mit denen aus
@@ -17,20 +32,58 @@
 #define RM_MAP_ADDR          TLP_EE_RM_MAP
 #define RM_NAME_ADDR         TLP_EE_RM_NAME
 #define RM_NAME_LEN          TLP_EE_RM_NAME_LEN
+#define RM_KIND_ADDR         TLP_EE_RM_KIND
 
 // ======================= HID-UUIDs ======================================
 static const NimBLEUUID SVC_HID    ((uint16_t)0x1812);
 static const NimBLEUUID CHR_REPORT ((uint16_t)0x2A4D);
+static const NimBLEUUID CHR_MAP    ((uint16_t)0x2A4B);   // Report Map
 static const NimBLEUUID CHR_PROTO  ((uint16_t)0x2A4E);
 static const NimBLEUUID DSC_REPREF ((uint16_t)0x2908);
 
+// ======================= Bauarten =======================================
+/* Die Zahlen stehen im EEPROM. Nicht umnummerieren. */
+enum RemoteKind : uint8_t {
+  RK_UNBEKANNT = 0,
+  RK_TLP       = 1,   /* TrailLightPro-Remote, meldet sich als Maus      */
+  RK_BEAUTY    = 2    /* Beauty-R1, meldet sich als Touchpad             */
+};
+
+/* Erkannt wird an den ersten acht Bytes der Report Map. Die TrailLightPro
+ * faengt mit der Consumer Page an (05 0C), die Beauty-R1 mit der Digitizer
+ * Page (05 0D) -- zusammen mit der ersten Report-ID ist das eindeutig.
+ * Laenge zur Gegenprobe: 139 gegen 118 Byte.                              */
+static const uint8_t SIG_TLP[8]    = { 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03 };
+static const uint8_t SIG_BEAUTY[8] = { 0x05, 0x0D, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x06 };
+
+/* Welche Kanaele die jeweilige Bauart braucht. Alles andere sendet nie:
+ * bei der TrailLightPro die ID 2, bei der Beauty-R1 die IDs 1, 2, 4 und 5
+ * -- die stehen dort in keiner Report Map und sind Reste der
+ * Chip-Firmware.                                                          */
+static const uint8_t NEED_TLP[]    = { 3, 4, 5 };
+static const uint8_t NEED_BEAUTY[] = { 3, 6 };
+
+#define RM_MAX_REPORT_ID  6
+
+static const char* kindText(RemoteKind k)
+{
+  switch (k) {
+    case RK_TLP:    return "TrailLightPro";
+    case RK_BEAUTY: return "Beauty-R1";
+    default:        return "unbekannt";
+  }
+}
+
 // ======================= Konfiguration ==================================
 struct RemoteCfg {
-  bool    enabled   = false;
-  bool    haveAddr  = false;
-  uint8_t addrType  = BLE_ADDR_PUBLIC;
-  uint8_t mac[6]    = { 0, 0, 0, 0, 0, 0 };
-  char    name[RM_NAME_LEN + 1] = { 0 };
+  bool       enabled   = false;
+  bool       haveAddr  = false;
+  uint8_t    addrType  = BLE_ADDR_PUBLIC;
+  uint8_t    mac[6]    = { 0, 0, 0, 0, 0, 0 };
+  char       name[RM_NAME_LEN + 1] = { 0 };
+  /* Zuletzt erkannte Bauart. Steht im EEPROM, damit die Oberflaeche die
+   * richtigen Tastennamen zeigt, auch wenn gerade keine Verbindung steht. */
+  RemoteKind kind      = RK_UNBEKANNT;
   /* Voreinstellung, Reihenfolge = TlpButton 1..7. IDs siehe Aktionstabelle
    * in main.cpp: 3/4 Blinker, 5 Bremse, 9/10 Schlusslichter ein/aus,
    * 6 Nebel, 7 Rueckfahr.                                                 */
@@ -48,10 +101,23 @@ static RemoteCfg g_cfg;
 #define CONNECT_TIMEOUT_S     4
 
 // ======================= Laufzeit =======================================
-static TlpRemote             g_decoder;
+/* Beide Decoder liegen fest da; benutzt wird immer nur der zur erkannten
+ * Bauart. Sie sind winzig (gut drei Dutzend Byte), das ist billiger als
+ * eine Fallunterscheidung beim Anlegen.
+ *
+ * Zugriff NUR unter g_decMux: feed() laeuft im NimBLE-Host-Task, tick()
+ * und reset() im Arduino-loop() auf dem anderen Kern. Beide Abschnitte
+ * sind reine Rechnerei ohne Allokation und damit kurz genug fuer einen
+ * Spinlock.                                                               */
+static TlpRemote      g_decoder;
+static BeautyRemote   g_beauty;
+static portMUX_TYPE   g_decMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint8_t g_kind = RK_UNBEKANNT;   // aktiv erkannte Bauart
+
 static TlpBle::ButtonHandler g_handler   = nullptr;
 static NimBLEClient*         g_client    = nullptr;
-static uint16_t              g_handle[3] = { 0, 0, 0 };   // Report-ID 3,4,5
+/* Handle je Report-ID, Index = ID. Platz 0 bleibt leer. */
+static uint16_t              g_handle[RM_MAX_REPORT_ID + 1] = { 0 };
 
 static volatile bool g_connected      = false;
 static volatile bool g_subscribed     = false;
@@ -60,7 +126,6 @@ static volatile bool g_wantDisconnect = false;   // Nutzer will trennen
 static volatile bool g_wantRelink     = false;   // Geraet gewechselt: neu aufbauen
 static volatile bool g_wantForget     = false;
 static volatile bool g_wantScan       = false;   // Scan aus dem Webtask gewuenscht
-static volatile bool g_wantDecReset   = false;   // Decoder im Host-Task zuruecksetzen
 static volatile bool g_scanRunning    = false;
 static volatile bool g_scanDone       = false;
 static uint8_t       g_scanSeconds    = 6;
@@ -165,6 +230,7 @@ static void saveConfig()
   for (int i = 0; i < 6; i++)                EEPROM.write(RM_MAC_ADDR + i, g_cfg.mac[i]);
   for (int i = 0; i < TLP_BUTTON_COUNT; i++) EEPROM.write(RM_MAP_ADDR + i, g_cfg.map[i]);
   for (int i = 0; i < RM_NAME_LEN; i++)      EEPROM.write(RM_NAME_ADDR + i, g_cfg.name[i]);
+  EEPROM.write(RM_KIND_ADDR,     (uint8_t)g_cfg.kind);
   EEPROM.commit();
   EEPROM.end();
 }
@@ -197,6 +263,13 @@ static void loadConfig()
     if (b == 0x00 || b == 0xFF) break;
     if (b >= 32 && b <= 126) g_cfg.name[i] = (char)b;
   }
+
+  /* Geraete aus dem Feld haben hier 0xFF stehen: die Bauart wurde nie
+   * gespeichert. Dann gilt sie als unbekannt und wird bei der naechsten
+   * Verbindung aus der Report Map nachgezogen.                           */
+  uint8_t k = EEPROM.read(RM_KIND_ADDR);
+  g_cfg.kind = (k == RK_TLP || k == RK_BEAUTY) ? (RemoteKind)k : RK_UNBEKANNT;
+  g_kind     = g_cfg.kind;
   EEPROM.end();
 }
 
@@ -258,9 +331,39 @@ static void copyName(char* dst, size_t dstLen, const std::string& src)
 
 static uint8_t idForHandle(uint16_t h)
 {
-  for (int i = 0; i < 3; i++) if (g_handle[i] == h) return (uint8_t)(i + 3);
+  for (uint8_t id = 1; id <= RM_MAX_REPORT_ID; id++) {
+    if (g_handle[id] == h) return id;
+  }
   return 0;
 }
+
+/* Decoder der aktiven Bauart zuruecksetzen. Laeuft aus dem loop(), waehrend
+ * der Host-Task auf dem anderen Kern einspeisen kann -- deshalb unter dem
+ * Spinlock. Die Bauart wird gleich mitgesetzt, sonst liefe der erste Report
+ * nach dem Wechsel noch in den alten Decoder.                             */
+static void resetDecoder(RemoteKind kind)
+{
+  portENTER_CRITICAL(&g_decMux);
+  g_kind = (uint8_t)kind;
+  if (kind == RK_BEAUTY) g_beauty.reset();
+  else                   g_decoder.reset();
+  portEXIT_CRITICAL(&g_decMux);
+}
+
+/* Rohreports mitschreiben. Standardmaessig aus -- eingeschaltet wird sie
+ * fuer die Fehlersuche an einer Remote, deren Tasten nicht so ankommen wie
+ * gemessen:
+ *
+ *     PLATFORMIO_BUILD_FLAGS="-D TLP_BLE_LOG_REPORTS=1" pio run -t upload
+ *
+ * Kostet nichts, wenn sie aus ist: der Block faellt beim Uebersetzen weg.
+ * Eingeschaltet druckt sie aus dem Host-Task heraus -- vertretbar, weil die
+ * Beauty-R1 im Leerlauf schweigt und eine Geste nur rund zehn Frames hat.
+ * An der TrailLightPro (ID 5 im 35-ms-Dauerfeuer) laeuft der Monitor damit
+ * voll.                                                                   */
+#ifndef TLP_BLE_LOG_REPORTS
+#define TLP_BLE_LOG_REPORTS 0
+#endif
 
 // ======================= NimBLE-Callbacks ==============================
 /* Laeuft im NimBLE-Host-Task: nichts Langes, kein delay(). ID 5 feuert im
@@ -268,12 +371,25 @@ static uint8_t idForHandle(uint16_t h)
 static void onReport(NimBLERemoteCharacteristic* pChr,
                      uint8_t* d, size_t len, bool isNotify)
 {
-  /* Einziger Zugriff auf den Decoder, und er liegt im Host-Task. */
-  if (g_wantDecReset) {
-    g_wantDecReset = false;
-    g_decoder.reset();
+  const uint8_t  id  = idForHandle(pChr->getHandle());
+  const uint32_t now = millis();
+  TlpButton      b;
+
+#if TLP_BLE_LOG_REPORTS
+  {
+    char hex[3 * 8 + 1] = { 0 };
+    size_t n = (len > 8) ? 8 : len;
+    for (size_t i = 0; i < n; i++) snprintf(hex + i * 3, 4, "%02X ", d[i]);
+    Serial.printf("[ROH] %lu id%u len=%u %s\n",
+                  (unsigned long)now, id, (unsigned)len, hex);
   }
-  TlpButton b = g_decoder.feed(idForHandle(pChr->getHandle()), d, len, millis());
+#endif
+
+  portENTER_CRITICAL(&g_decMux);
+  if (g_kind == RK_BEAUTY) b = (TlpButton)g_beauty.feed(id, d, len, now);
+  else                     b = g_decoder.feed(id, d, len, now);
+  portEXIT_CRITICAL(&g_decMux);
+
   if (b != TLP_NONE) queueButton(b);
 }
 
@@ -344,6 +460,36 @@ static NimBLERemoteDescriptor* reportRefWithRetry(NimBLERemoteCharacteristic* pC
   return nullptr;
 }
 
+/* Bauart aus der Report Map lesen. `readOk` sagt, ob die Map ueberhaupt zu
+ * bekommen war -- nur dann ist ein RK_UNBEKANNT eine echte Absage und
+ * nicht bloss ein missglueckter Lesezugriff.                             */
+static RemoteKind kindFromMap(NimBLERemoteService* pHid, bool* readOk)
+{
+  *readOk = false;
+
+  NimBLERemoteCharacteristic* pMap = pHid->getCharacteristic(CHR_MAP);
+  if (!pMap) return RK_UNBEKANNT;
+
+  /* Wie bei der Report Reference: direkt nach dem Verbinden ist die
+   * Verbindung noch nicht ruhig, der erste Lesezugriff geht oft daneben.
+   * Laeuft im Arduino-loop(), delay() ist hier erlaubt.                   */
+  std::string m;
+  for (int attempt = 0; attempt < 3 && m.size() < 8; attempt++) {
+    if (attempt) delay(120);
+    m = pMap->readValue();
+  }
+  if (m.size() < 8) return RK_UNBEKANNT;
+
+  *readOk = true;
+  if (memcmp(m.data(), SIG_TLP,    8) == 0) return RK_TLP;
+  if (memcmp(m.data(), SIG_BEAUTY, 8) == 0) return RK_BEAUTY;
+
+  Serial.printf("[BLE] fremde Report Map (%u Byte, %02X %02X %02X %02X ...)\n",
+                (unsigned)m.size(), (uint8_t)m[0], (uint8_t)m[1],
+                (uint8_t)m[2], (uint8_t)m[3]);
+  return RK_UNBEKANNT;
+}
+
 static bool subscribeRemote(NimBLEClient* client)
 {
   NimBLERemoteService* pHid = client->getService(SVC_HID);
@@ -356,15 +502,11 @@ static bool subscribeRemote(NimBLEClient* client)
   NimBLERemoteCharacteristic* pMode = pHid->getCharacteristic(CHR_PROTO);
   if (pMode) { uint8_t m = 0x01; pMode->writeValue(&m, 1, false); }
 
-  memset(g_handle, 0, sizeof(g_handle));
-  /* NICHT hier zuruecksetzen: subscribeRemote laeuft im loop()-Task,
-   * waehrend der Host-Task auf dem anderen Kern weiter einspeist. Der
-   * Wunsch wird nur gesetzt, ausgefuehrt wird er beim naechsten Report --
-   * also genau dort, wo auch feed() laeuft.                              */
-  g_wantDecReset = true;
-
+  /* 1. Erst alle Input-Kanaele einsammeln, noch nichts abonnieren: welche
+   *    gebraucht werden, haengt an der Bauart, und die steht erst unten
+   *    fest.                                                              */
+  NimBLERemoteCharacteristic* chan[RM_MAX_REPORT_ID + 1] = { nullptr };
   std::vector<NimBLERemoteCharacteristic*>* chrs = pHid->getCharacteristics(true);
-  int n = 0;
 
   for (size_t i = 0; i < chrs->size(); i++) {
     NimBLERemoteCharacteristic* pChr = (*chrs)[i];
@@ -376,14 +518,59 @@ static bool subscribeRemote(NimBLEClient* client)
     if (v.size() < 2 || (uint8_t)v[1] != 0x01) continue;   /* nur Input */
 
     uint8_t id = (uint8_t)v[0];
-    if (id < 3 || id > 5) continue;        /* ID 2 sendet nie */
-
-    g_handle[id - 3] = pChr->getHandle();
-    if (pChr->subscribe(true, onReport)) n++;
+    if (id < 1 || id > RM_MAX_REPORT_ID) continue;
+    chan[id] = pChr;
   }
 
-  Serial.printf("[BLE] %d von 3 Kanaelen abonniert\n", n);
-  return n == 3;
+  /* 2. Bauart bestimmen. Die Report Map ist die Quelle; nur wenn sie sich
+   *    nicht lesen laesst, wird geraten. ID 6 gibt es ausschliesslich bei
+   *    der Beauty-R1, danach zaehlt die zuletzt gespeicherte Bauart.
+   *    Eine LESBARE, aber fremde Map heisst Abbruch -- lieber nichts
+   *    schalten als die falschen Tasten.                                  */
+  bool       mapRead = false;
+  RemoteKind kind    = kindFromMap(pHid, &mapRead);
+
+  if (kind == RK_UNBEKANNT && !mapRead) {
+    if      (chan[6])                     kind = RK_BEAUTY;
+    else if (g_cfg.kind != RK_UNBEKANNT)  kind = g_cfg.kind;
+    if (kind != RK_UNBEKANNT) {
+      Serial.printf("[BLE] Report Map nicht lesbar - nehme %s an\n", kindText(kind));
+    }
+  }
+  if (kind == RK_UNBEKANNT) {
+    Serial.println(F("[BLE] Bauart der Fernbedienung nicht erkannt - keine Tasten"));
+    return false;
+  }
+
+  /* Erkannte Bauart festhalten: sie bestimmt die Tastennamen in der
+   * Oberflaeche, auch wenn gerade keine Verbindung steht. Geschrieben wird
+   * nur bei echter Aenderung, sonst bei jedem Verbindungsaufbau.         */
+  if (g_cfg.kind != kind) {
+    g_cfg.kind = kind;
+    saveConfig();
+  }
+
+  /* 3. Nur die Kanaele abonnieren, die diese Bauart wirklich sendet. */
+  const uint8_t* need  = (kind == RK_BEAUTY) ? NEED_BEAUTY : NEED_TLP;
+  const uint8_t  needN = (kind == RK_BEAUTY) ? (uint8_t)sizeof(NEED_BEAUTY)
+                                             : (uint8_t)sizeof(NEED_TLP);
+
+  memset(g_handle, 0, sizeof(g_handle));
+  resetDecoder(kind);          /* vor dem ersten Abo: sonst faellt der
+                                * erste Report in den alten Decoder      */
+
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < needN; i++) {
+    NimBLERemoteCharacteristic* pChr = chan[need[i]];
+    if (!pChr) continue;
+    g_handle[need[i]] = pChr->getHandle();
+    if (pChr->subscribe(true, onReport)) n++;
+    else g_handle[need[i]] = 0;
+  }
+
+  Serial.printf("[BLE] %s: %u von %u Kanaelen abonniert\n",
+                kindText(kind), n, needN);
+  return n == needN;
 }
 
 /* Abonnieren und bei Teilerfolg nicht gleich alles hinwerfen: die
@@ -486,9 +673,10 @@ void begin(ButtonHandler handler)
   pScan->setWindow(80);
 
   g_autoConnect = g_cfg.enabled && g_cfg.haveAddr;
-  Serial.printf("[BLE] Fernbedienung %s, Geraet %s\n",
+  Serial.printf("[BLE] Fernbedienung %s, Geraet %s, Bauart %s\n",
                 g_cfg.enabled ? "aktiv" : "aus",
-                g_cfg.haveAddr ? addressString().c_str() : "nicht gesetzt");
+                g_cfg.haveAddr ? addressString().c_str() : "nicht gesetzt",
+                kindText(g_cfg.kind));
 }
 
 void loop()
@@ -517,10 +705,14 @@ void loop()
       memcpy(g_cfg.map, p.map, sizeof(g_cfg.map));
     }
 
-    saveConfig();                  /* EEPROM-Schreiben gehoert hierher */
-
     const bool addrChanged = (oldHave != g_cfg.haveAddr)
                           || memcmp(oldMac, g_cfg.mac, sizeof(oldMac)) != 0;
+
+    /* Anderes Geraet, andere Bauart: die gemerkte gehoert zur alten MAC und
+     * wuerde bis zur ersten Verbindung falsche Tastennamen anzeigen.      */
+    if (addrChanged) g_cfg.kind = RK_UNBEKANNT;
+
+    saveConfig();                  /* EEPROM-Schreiben gehoert hierher */
 
     if (!g_cfg.enabled) {
       g_wantDisconnect = true;     /* abgeschaltet: alles stillegen */
@@ -546,6 +738,8 @@ void loop()
     g_cfg.haveAddr = false;
     memset(g_cfg.mac, 0, sizeof(g_cfg.mac));
     memset(g_cfg.name, 0, sizeof(g_cfg.name));
+    g_cfg.kind    = RK_UNBEKANNT;
+    resetDecoder(RK_UNBEKANNT);   /* g_kind gehoert unter den Spinlock */
     g_autoConnect = false;
     saveConfig();
 
@@ -611,13 +805,24 @@ void loop()
     doConnect();
   }
 
+  /* 3b. Die Beauty-R1 hat eine Taste ohne eigenen Code: sie wird erst
+   *     erkannt, wenn nach ihrem Hover-Frame das Fenster verstreicht.
+   *     Ohne diesen Aufruf faellt "untere Taste oben" komplett aus.      */
+  if (g_kind == RK_BEAUTY && isConnected()) {
+    BeautyButton t;
+    portENTER_CRITICAL(&g_decMux);
+    t = g_beauty.tick(millis());
+    portEXIT_CRITICAL(&g_decMux);
+    if (t != BR1_NONE) queueButton((TlpButton)t);
+  }
+
   /* 4. Tastendruecke ausliefern. */
   TlpButton b;
   while ((b = dequeueButton()) != TLP_NONE) {
     g_lastButton = b;
     g_lastPress  = millis();
     uint8_t action = mappingFor(b);
-    Serial.printf("[BLE] TASTE %s -> Aktion %u\n", tlpButtonName(b), action);
+    Serial.printf("[BLE] TASTE %s -> Aktion %u\n", buttonName(b), action);
     if (g_handler && action != 0) g_handler(b, action);
   }
 }
@@ -625,6 +830,16 @@ void loop()
 bool    isEnabled()   { return g_cfg.enabled; }
 uint8_t addressType() { return g_cfg.addrType; }
 String  remoteName()  { return String(g_cfg.name); }
+String  kindName()    { return String(kindText(g_cfg.kind)); }
+
+/* Solange die Bauart nicht feststeht, gelten die Namen der TrailLightPro:
+ * sie war zuerst da, und die Beauty-R1 unterscheidet sich nur in der
+ * Beschriftung der beiden unteren Tasten.                                */
+const char* buttonName(TlpButton button)
+{
+  if (g_cfg.kind == RK_BEAUTY) return beautyButtonName((BeautyButton)button);
+  return tlpButtonName(button);
+}
 
 String addressString()
 {

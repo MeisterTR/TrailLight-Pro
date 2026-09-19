@@ -32,7 +32,7 @@
 #define DEVICE_HOSTNAME "TrailLightPro"
 
 // ======================= Versionierung =======================
-const char* FW_VERSION = "2026.09.0330";
+const char* FW_VERSION = "2026.09.0332";
 const char* BUILD_DATE = __DATE__ " " __TIME__;
 
 // ======================= Netzwerk-Konfiguration =======================
@@ -610,7 +610,7 @@ void onRemoteButton(TlpButton button, uint8_t actionId) {
                  + String(power, 0) + " W von max. " + String(MAX_TOTAL_POWER, 0) + " W)");
     setRemoteMsg(remoteLastNote, "");
     Serial.printf("[FB] %s -> %s abgelehnt, %.0f W > %.0f W\n",
-                  tlpButtonName(button), label, power, MAX_TOTAL_POWER);
+                  TlpBle::buttonName(button), label, power, MAX_TOTAL_POWER);
     return;
   }
 
@@ -618,11 +618,11 @@ void onRemoteButton(TlpButton button, uint8_t actionId) {
   if (shed) {
     setRemoteMsg(remoteLastNote, namesForMask(shed) + " abgeschaltet (Leistungsgrenze)");
     Serial.printf("[FB] %s -> %s (%.0f W), abgeworfen: %s\n",
-                  tlpButtonName(button), label, power, namesForMask(shed).c_str());
+                  TlpBle::buttonName(button), label, power, namesForMask(shed).c_str());
   } else {
     setRemoteMsg(remoteLastNote, "");
     Serial.printf("[FB] %s -> %s (%.0f W)\n",
-                  tlpButtonName(button), label, power);
+                  TlpBle::buttonName(button), label, power);
   }
 }
 
@@ -1216,12 +1216,15 @@ void handleRemoteConfig(AsyncWebServerRequest *request) {
   json += "\"mac\":\"" + TlpBle::addressString() + "\",";
   json += "\"type\":" + String(TlpBle::addressType()) + ",";
   json += "\"name\":\"" + TlpBle::remoteName() + "\",";
+  // Bauart der gekoppelten Fernbedienung. Sie entscheidet ueber die
+  // Tastennamen unten und steht deshalb auch in der Oberflaeche.
+  json += "\"kind\":\"" + jsonEscape(TlpBle::kindName()) + "\",";
   json += "\"status\":\"" + TlpBle::statusText() + "\",";
   json += "\"connected\":" + String(TlpBle::isConnected() ? "true" : "false") + ",";
   json += "\"scanning\":" + String(TlpBle::scanBusy() ? "true" : "false") + ",";
 
   json += "\"lastButton\":\"";
-  json += (TlpBle::lastButton() == TLP_NONE ? "" : tlpButtonName(TlpBle::lastButton()));
+  json += (TlpBle::lastButton() == TLP_NONE ? "" : TlpBle::buttonName(TlpBle::lastButton()));
   json += "\",";
   json += "\"lastAge\":" + String(TlpBle::lastButtonAge() / 1000) + ",";
   json += "\"lastError\":\"" + jsonEscape(getRemoteMsg(remoteLastError)) + "\",";
@@ -1230,7 +1233,7 @@ void handleRemoteConfig(AsyncWebServerRequest *request) {
   json += "\"buttons\":[";
   for (int b = TLP_HOCH; b <= TLP_UNTEN_RECHTS; b++) {
     if (b > TLP_HOCH) json += ",";
-    json += "{\"name\":\"" + String(tlpButtonName((TlpButton)b)) + "\",";
+    json += "{\"name\":\"" + String(TlpBle::buttonName((TlpButton)b)) + "\",";
     json += "\"action\":" + String(TlpBle::mappingFor((TlpButton)b)) + "}";
   }
   json += "],";
@@ -1254,7 +1257,7 @@ void handleRemoteSave(AsyncWebServerRequest *request) {
                      ? (uint8_t)request->getParam("type", true)->value().toInt()
                      : TlpBle::addressType();
 
-  // Belegung als Komma-Liste, Reihenfolge wie tlpButtonName(TLP_HOCH..).
+  // Belegung als Komma-Liste, Reihenfolge wie TlpBle::buttonName(TLP_HOCH..).
   uint8_t mapping[TLP_BUTTON_COUNT];
   bool haveMapping = false;
   if (request->hasParam("map", true)) {

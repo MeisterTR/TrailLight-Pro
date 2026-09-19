@@ -224,15 +224,29 @@ der Luft hängt; der Messwert driftet entsprechend.
 
 ## Fernbedienung
 
-Unterstützt wird eine BLE-Fernbedienung, die sich als **HID-Maus** meldet
-(getestet mit `BLE-M3`). Sie sendet keine Tastencodes, sondern relative
-Mausbewegung — die Richtung steckt im Vorzeichen der Achsen.
+Unterstützt werden **zwei Bauarten** von BLE-Fernbedienungen, beide mit
+sieben Tasten und derselben Bedienung — innen sind sie grundverschieden:
+
+| Bauart | meldet sich als | Kanäle | erkannt an |
+|---|---|---|---|
+| **TrailLightPro** (`BLE-M3`) | HID-Maus, relative Bewegung | 3, 4, 5 | Report Map 139 B, `05 0C 09 01 …` |
+| **Beauty-R1** | HID-Digitizer (Touchpad), absolute Koordinaten | 3, 6 | Report Map 118 B, `05 0D 09 01 …` |
+
+Welche angesteckt ist, entscheidet **das Gerät selbst**: beim Verbinden liest
+es die HID Report Map und vergleicht sie mit beiden Signaturen. Einzustellen
+gibt es dafür nichts. Passt keine der beiden, werden **keine** Kanäle
+abonniert — lieber nichts schalten als die falschen Tasten. Die erkannte
+Bauart steht danach in der Oberfläche hinter der Geräteadresse und
+überdauert im EEPROM auch Neustarts.
 
 ### Koppeln
 
 ⚙️ → Abschnitt *Fernbedienung* → **Suchen**. Die Remote muss dabei wach, im
 Pairing-Modus und **nicht mit einem Handy verbunden** sein. Gerät auswählen,
 Häkchen bei *Fernbedienung aktiv*, dann **Fernbedienung speichern**.
+
+> Die Beauty-R1 schläft ein und wirbt dann nicht mehr. Vor dem **Suchen**
+> einmal eine Taste drücken, sonst taucht sie in der Liste gar nicht auf.
 
 Danach verbindet sich das Gerät selbstständig und nach jedem Neustart wieder.
 Adresse, Belegung und Kopplung überstehen Stromausfall und Firmware-Update.
@@ -241,15 +255,21 @@ Adresse, Belegung und Kopplung überstehen Stromausfall und Firmware-Update.
 
 Jede der sieben Tasten ist frei belegbar. Voreinstellung:
 
-| Taste | Aktion |
-|---|---|
-| hoch | Schlusslichter ein |
-| unten | Schlusslichter aus |
-| links | Blinker links |
-| rechts | Blinker rechts |
-| Mitte | Bremslicht |
-| untere Taste links | Nebelschlussleuchte |
-| untere Taste rechts | Rückfahrscheinwerfer |
+| Taste TrailLightPro | Taste Beauty-R1 | Aktion |
+|---|---|---|
+| hoch | hoch | Schlusslichter ein |
+| unten | unten | Schlusslichter aus |
+| links | links | Blinker links |
+| rechts | rechts | Blinker rechts |
+| Mitte | Mitte | Bremslicht |
+| untere Taste links | untere Taste oben | Nebelschlussleuchte |
+| untere Taste rechts | untere Taste unten | Rückfahrscheinwerfer |
+
+Beide Bauarten teilen sich **eine** Belegung: die Tasten sitzen an denselben
+Plätzen, nur stehen die beiden unteren bei der Beauty-R1 übereinander statt
+nebeneinander. Wer die Fernbedienung tauscht, behält seine Belegung — die
+Beschriftung in der Oberfläche wechselt mit, sobald die neue Remote das
+erste Mal verbunden war.
 
 Zur Auswahl stehen 13 Aktionen: jede Leuchte einzeln umschalten,
 *Schlusslichter* als Paar (umschalten / ein / aus), *Warnblinker*,
@@ -261,12 +281,13 @@ Zur Auswahl stehen 13 Aktionen: jede Leuchte einzeln umschalten,
 
 ### Wie die Erkennung arbeitet
 
-Ein Tastendruck ist kein einzelner Report, sondern ein Block aus rund einem
-Dutzend: Maustaste 1 zieht an, dreimal folgt Bewegung, dann lässt sie los.
-Die Zustandsmaschine in [`include/tlp_remote.h`](include/tlp_remote.h)
-sammelt den Block und liefert die Taste, sobald er vollständig ist.
+Kein Tastendruck ist ein einzelner Report. Jede Bauart hat ihre eigene
+Zustandsmaschine, beide bewusst frei von BLE und Hardware und damit ohne
+Gerät testbar — siehe [Test ohne Hardware](#test-ohne-hardware).
 
-Zwei Eigenheiten dieser Remote sind darin abgebildet:
+**TrailLightPro** — [`include/tlp_remote.h`](include/tlp_remote.h): ein Block
+aus rund einem Dutzend Reports. Maustaste 1 zieht an, dreimal folgt Bewegung,
+dann lässt sie los.
 
 - **Das Steuerkreuz ist gespiegelt.** „hoch" sendet Y = +80, in
   HID-Mauskoordinaten also nach unten. Beide Achsen werden invertiert.
@@ -275,8 +296,26 @@ Zwei Eigenheiten dieser Remote sind darin abgebildet:
   steckt im Bewegungs-Frame unmittelbar davor (`AA 70 F8` für die untere
   linke).
 
-Die Datei ist bewusst frei von BLE und Hardware und damit ohne Gerät testbar,
-siehe [Test ohne Hardware](#test-ohne-hardware).
+**Beauty-R1** — [`include/beauty_remote.h`](include/beauty_remote.h): jeder
+Tastendruck ist eine fest einprogrammierte Wischgeste auf einem Touchpad,
+acht Schritte im 12-ms-Takt mit absoluten Koordinaten. Richtung ist das
+Vorzeichen der Strecke, die Mitte ein Tipp an einer festen Stelle.
+
+- **Das Steuerkreuz ist wieder gespiegelt**, diesmal mit absoluten Werten:
+  „hoch" lässt Y wachsen, „links" lässt X wachsen.
+- **Die untere Taste sendet abwechselnd Vol− und Vol+.** Das ist eine Taste
+  mit zwei Codes — beide Bits zeigen auf dieselbe Taste. Wer sie trennt,
+  baut sich zwei Tasten, die es nicht gibt.
+- **Die obere der beiden unteren Tasten hat gar keinen Code.** Sie meldet nur
+  einen Hover-Frame an einer festen Stelle, und den sendet die untere Taste
+  auch. Erkannt wird sie deshalb negativ: Hover, und danach kommt
+  **300 ms** lang nichts mehr. Das ist die einzige Taste mit spürbarer
+  Verzögerung, und sie braucht den regelmäßigen `tick()` aus dem `loop()`.
+
+Beiden gemeinsam: Der **erste Druck der unteren rechten bzw. unteren Taste
+nach einem Verbindungsaufbau wird verschluckt**. Der erste Report auf diesem
+Kanal liest nur den Ausgangszustand ein — sonst löst eine beim Verbinden
+gehaltene Taste einen Druck aus, den nie jemand gemacht hat.
 
 ---
 
@@ -478,9 +517,11 @@ wird, danach mit der Liste. Der Aufrufer fragt also wiederholt ab.
 | `POST` | `/remote/action` | `do=connect\|disconnect\|forget` |
 
 `/remote/config` liefert unter anderem `status`, `connected`, `lastButton`,
-`lastAge`, `lastNote` sowie die Listen `buttons` und `actions` — die
+`lastAge`, `lastNote`, `kind` sowie die Listen `buttons` und `actions` — die
 Oberfläche baut den Einstellungsbereich vollständig daraus, damit die
-Tastentabelle nicht doppelt gepflegt werden muss.
+Tastentabelle nicht doppelt gepflegt werden muss. `kind` ist die erkannte
+Bauart (`TrailLightPro`, `Beauty-R1` oder `unbekannt`); die Namen in
+`buttons` richten sich danach.
 
 ### Firmware
 
@@ -513,6 +554,7 @@ EEPROM-Emulation, 512 Byte.
 | 114–119 | MAC der Fernbedienung |
 | 120–126 | Tastenbelegung, sieben Aktions-IDs |
 | 128–151 | Gerätename |
+| 152 | Bauart der Fernbedienung (0 unbekannt, 1 TrailLightPro, 2 Beauty-R1) |
 
 Der Bereich der Fernbedienung hat ein eigenes Magic und initialisiert sich
 selbst — Bestandsgeräte brauchen keine Migration. Dasselbe gilt für die
@@ -530,10 +572,12 @@ Firmware-Update löscht beides nicht — nur ein `esptool erase_flash` räumt au
 src/main.cpp            Ausgänge, Leistungslogik, Webserver, WLAN, LED, Tiefschlaf
 src/tlp_ble.cpp         BLE: Scan, Verbindung, Bonding, Reconnect, Belegung
 include/tlp_ble.h       Schnittstelle dazu
-include/tlp_remote.h    Tastenerkennung -- reine Logik, ohne BLE und Hardware
+include/tlp_remote.h    Tastenerkennung TrailLightPro -- reine Logik, ohne BLE
+include/beauty_remote.h Tastenerkennung Beauty-R1 -- dito
 web/                    Quellen der Weboberfläche (CSS, JavaScript)
 data/                   was ins SPIFFS wandert -- nur noch logo-192.png
-test/test_decoder/      Host-Test der Tastenerkennung
+test/test_decoder/      Host-Test der Tastenerkennung TrailLightPro
+test/test_beauty/       Host-Test der Tastenerkennung Beauty-R1
 tools/gzip_assets.py    packt web/ vor jedem Build in include/web_assets.h
 tools/release_notes.py  erzeugt den Release-Text aus FW_VERSION und der Historie
 tools/make_installer.py sortiert eine Version ins Installer-Repo ein
@@ -679,9 +723,11 @@ prüfen:
 pio test -e native
 ```
 
-Der Test in [`test/test_decoder/`](test/test_decoder/) spielt die gemessenen
-Byte-Folgen aller sieben Tasten durch und prüft zusätzlich die beiden Fälle,
-in denen die Erkennung früher danebenlag:
+Es gibt zwei Testsuiten, eine je Bauart. Beide laufen mit demselben Aufruf.
+
+[`test/test_decoder/`](test/test_decoder/) — **TrailLightPro**. Spielt die
+gemessenen Byte-Folgen aller sieben Tasten durch und prüft zusätzlich die
+beiden Fälle, in denen die Erkennung früher danebenlag:
 
 - **Rauschen innerhalb eines offenen Blocks.** Gehen die Bewegungsframes
   verloren, darf nichts geschaltet werden. Vorher fiel das auf „Mitte" durch —
@@ -689,6 +735,19 @@ in denen die Erkennung früher danebenlag:
 - **Verlorener Release.** Bleibt der abschließende Report aus, muss der Block
   nach `TLP_BLOCK_TIMEOUT_MS` verfallen. Vorher war danach jeder Tastendruck
   um einen versetzt.
+
+[`test/test_beauty/`](test/test_beauty/) — **Beauty-R1**. Dieselben sieben
+Tasten als Wischgesten, dazu die drei Stellen, an denen diese Remote eigen
+ist:
+
+- **Der Hover-Frame gehört zu zwei Tasten.** Er wird nur dann zur oberen der
+  beiden unteren Tasten, wenn danach im Fenster wirklich nichts mehr kommt —
+  geprüft in beiden Richtungen, 190 ms davor und 40 ms danach.
+- **Der Endpunkt einer Geste steckt im letzten Frame ohne Tip Switch**, das
+  lose Release-Frame danach trägt dagegen veraltete Koordinaten. Wer beide
+  verwechselt, bekommt aus jeder Geste die falsche Richtung.
+- **Die untere Taste kippt zwischen Vol+ und Vol−**, beide müssen dieselbe
+  Taste liefern.
 
 Die Zeit kommt als Parameter in `feed()` herein, damit der Test die Uhr
 stellen kann und die Datei frei von Hardware bleibt.
@@ -717,6 +776,31 @@ neu suchen. **Sie darf nicht mit einem Handy verbunden sein.**
 **Kein HID-Service gefunden.**
 Dann nutzt das Gerät BT Classic HID statt BLE. Damit kann diese Firmware
 nicht umgehen.
+
+**„Bauart der Fernbedienung nicht erkannt — keine Tasten".**
+Die Report Map passt zu keiner der beiden bekannten Remotes. Das Gerät
+verbindet sich dann zwar, abonniert aber nichts — absichtlich, sonst
+schaltete es auf gut Glück die falschen Lampen. Eine unbekannte Remote muss
+erst durch den Sniffer (Projekt *BLE-HID-Sniffer*), dann kommt ihre
+Signatur zu `SIG_TLP` und `SIG_BEAUTY` in
+[`src/tlp_ble.cpp`](src/tlp_ble.cpp) dazu.
+
+**Eine Taste schaltet die falsche Lampe — oder gar nichts.**
+Erst messen, dann ändern. Es gibt dafür einen Schalter, der jeden
+eingehenden HID-Report roh auf Serial legt:
+
+```bash
+PLATFORMIO_BUILD_FLAGS="-D TLP_BLE_LOG_REPORTS=1" pio run -t upload -t monitor
+```
+
+Jede Zeile `[ROH] <ms> id<n> len=<n> <bytes>` ist ein Report, direkt aus dem
+Notify-Callback. Ausgeschaltet fällt der Block beim Übersetzen weg. An der
+Beauty-R1 ist das gefahrlos — sie schweigt im Leerlauf; an der
+TrailLightPro läuft der Monitor voll, weil ID 5 im 35-ms-Takt durchfeuert.
+
+**Die Beauty-R1 taucht beim Suchen nicht auf.**
+Sie schläft und wirbt dann nicht mehr. Eine Taste drücken und sofort
+noch einmal **Suchen**.
 
 **Serieller Port lässt sich nicht öffnen („Zugriff verweigert").**
 Ein anderes Programm hält ihn — meist ein offener Monitor in der IDE.
@@ -754,6 +838,10 @@ der Wert ist dann bedeutungslos.
   gestartet oder neue Zugangsdaten gespeichert werden. Ein zyklischer
   Wiederholversuch würde den AP stören — und der ist in dem Moment die
   einzige Zugangsmöglichkeit.
+- **Die obere der beiden unteren Tasten der Beauty-R1 braucht 300 ms.** Sie
+  sendet keinen eigenen Code, sondern wird daran erkannt, dass nach ihrem
+  Hover-Frame nichts mehr kommt. Ob das Absicht der Remote ist oder ein
+  schwacher Taster, ist offen — gegengeprüft am Handy wurde es nicht.
 - **Bricht die Fernbedienung weg, bleiben ihre Lampen an.** Bewusst so: das
   Gerät hat man beim Prüfen in der Hand. Einziges Auffangnetz ist damit die
   [Ruheabschaltung](#akkuschutz-ruheabschaltung) — die sich über „0 = nie"

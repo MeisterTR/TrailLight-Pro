@@ -41,9 +41,14 @@
 #define TLP_EE_RM_MAP          120    /* 7 Byte, eine ID je Taste       */
 #define TLP_EE_RM_NAME         128    /* 24 Byte                        */
 #define TLP_EE_RM_NAME_LEN     24
+/* Bauart der gekoppelten Fernbedienung (RemoteKind in tlp_ble.cpp).
+ * Wird beim Verbinden aus der Report Map erkannt und hier festgehalten,
+ * damit die Oberflaeche schon vor der ersten Verbindung die richtigen
+ * Tastennamen zeigt. 0xFF aus dem Feld = noch nie erkannt.            */
+#define TLP_EE_RM_KIND         152    /* 1 Byte                         */
 
 /* Ab hier ist Platz fuer Neues. */
-#define TLP_EE_NEXT_FREE       (TLP_EE_RM_NAME + TLP_EE_RM_NAME_LEN)
+#define TLP_EE_NEXT_FREE       (TLP_EE_RM_KIND + 1)
 
 /* --- Ueberlappungen faengt der Compiler ab ------------------------------ */
 static_assert(TLP_EE_SSID + TLP_EE_SSID_LEN <= TLP_EE_PASS,
@@ -60,5 +65,7 @@ static_assert(TLP_EE_RM_MAC + 6 <= TLP_EE_RM_MAP,
               "MAC reicht in die Tastenbelegung hinein");
 static_assert(TLP_EE_RM_MAP + 7 <= TLP_EE_RM_NAME,
               "Tastenbelegung reicht in den Geraetenamen hinein");
+static_assert(TLP_EE_RM_NAME + TLP_EE_RM_NAME_LEN <= TLP_EE_RM_KIND,
+              "Geraetename reicht in die Bauart hinein");
 static_assert(TLP_EE_NEXT_FREE <= TLP_EE_SIZE,
               "Die Belegung passt nicht mehr in TLP_EE_SIZE");
