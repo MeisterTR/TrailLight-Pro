@@ -166,7 +166,7 @@ Den Rest erledigt [`release.yml`](../.github/workflows/release.yml):
 1. Version lesen. Gibt es das Release schon, passiert nichts weiter.
 2. Tests laufen lassen, Firmware und Dateisystem bauen.
 3. Text aus der Git-Historie erzeugen, Tag und Release anlegen, die Dateien anhängen.
-4. Die neue Version auf der [Installer-Seite](https://meistertr.github.io/TL1-installer/) bereitstellen.
+4. Die neue Version auf der [Installer-Seite](https://meistertr.github.io/TrailLight-Pro-installer/) bereitstellen.
 
 Eine Zwischenversion veröffentlichst du von Hand: **Actions → Release veröffentlichen → Run workflow**. Dort kannst du auch eine Überschrift eintragen oder erst einen Entwurf anlegen.
 

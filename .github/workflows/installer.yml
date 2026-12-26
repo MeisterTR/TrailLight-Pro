@@ -1,7 +1,7 @@
 name: Installer veröffentlichen
 
 # Bei jedem veröffentlichten Release baut dieser Workflow Firmware und
-# Dateisystem, legt sie als neue Version im öffentlichen Repo TL1-installer
+# Dateisystem, legt sie als neue Version im öffentlichen Repo TrailLight-Pro-installer
 # ab und hängt sie zusätzlich als Release-Assets an.
 #
 # Einmalige Einrichtung siehe INSTALLER-SETUP.md.
@@ -25,7 +25,7 @@ on:
         required: true
 
 env:
-  INSTALLER_REPO: MeisterTR/TL1-installer
+  INSTALLER_REPO: MeisterTR/TrailLight-Pro-installer
   # Eine Quelle fuer den Tag, egal ueber welchen der drei Wege der Lauf
   # gestartet wurde. Bei workflow_dispatch bleibt er leer -- make_installer.py
   # nimmt die Nummer dann ohnehin aus FW_VERSION.

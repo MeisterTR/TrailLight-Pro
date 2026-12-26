@@ -16,7 +16,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Hardware-ESP32_Relay_X8-555555" alt="Hardware: ESP32 Relay X8">
   <img src="https://img.shields.io/badge/Anh%C3%A4nger-13--polig%2C_12_V-41BDF5" alt="Anhänger: 13-polig, 12 V">
-  <a href="https://meistertr.github.io/TL1-installer/"><img src="https://img.shields.io/badge/Flashen-im_Browser-2EA44F" alt="Flashen: im Browser"></a>
+  <a href="https://meistertr.github.io/TrailLight-Pro-installer/"><img src="https://img.shields.io/badge/Flashen-im_Browser-2EA44F" alt="Flashen: im Browser"></a>
   <img src="https://img.shields.io/badge/getestet_an-einem_Eigenbau-FF7A2F" alt="Getestet an einem Eigenbau">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Lizenz-MIT-blue" alt="Lizenz: MIT"></a>
 </p>
@@ -87,7 +87,7 @@ Du brauchst keine Programmierumgebung. Die fertige Firmware kommt direkt aus dem
    | RX | TX |
    | GND | GND |
 
-2. **Installer öffnen:** [meistertr.github.io/TL1-installer](https://meistertr.github.io/TL1-installer/), am Rechner mit Chrome oder Edge.
+2. **Installer öffnen:** [meistertr.github.io/TrailLight-Pro-installer](https://meistertr.github.io/TrailLight-Pro-installer/), am Rechner mit Chrome oder Edge.
 3. **Flashen:** Taste `IO0` halten, `EN` kurz drücken, `IO0` loslassen. Dann auf **Firmware installieren** klicken und den Anschluss auswählen. Nach etwa zwei Minuten ist alles drauf.
 
 Das war das einzige Mal mit Kabel. Updates lädst du später [mit dem Handy](docs/Einrichtung.md#updates) hoch. Mehr dazu: [Flashen und Einrichten](docs/Einrichtung.md#flashen).
@@ -129,7 +129,7 @@ Erprobt an meinem eigenen Gerät: Weboberfläche, Flashen im Browser, Updates ü
 **Du brauchst** die Teile aus der [Bauteilliste](#bauteilliste), einen Lötkolben und ein Multimeter. Etwas Löten gehört dazu.
 
 1. **Platine vorbereiten:** 12-V-Schiene, zwei Widerstände und die LED anlöten → [Anleitung](docs/Einbau.md#platine-vorbereiten)
-2. **Flashen** am Tisch, direkt im Browser mit dem [Installer](https://meistertr.github.io/TL1-installer/) → [Anleitung](docs/Einrichtung.md#flashen)
+2. **Flashen** am Tisch, direkt im Browser mit dem [Installer](https://meistertr.github.io/TrailLight-Pro-installer/) → [Anleitung](docs/Einrichtung.md#flashen)
 3. **Verdrahten:** Akku, Sicherung, Schalter und Steckdose anschließen → [Verdrahtung](docs/Einbau.md#verdrahtung)
 4. **Testen**, erst mit dem Multimeter, dann mit dem Anhänger → [Erster Test](docs/Einbau.md#erster-test)
 

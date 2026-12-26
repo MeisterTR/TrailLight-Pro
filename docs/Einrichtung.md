@@ -22,7 +22,7 @@ Das ist der einfachste Weg, installieren musst du dafür nichts. Du brauchst ein
 
 2. **Platine mit Strom versorgen**, über ihre eigene Klemme.
 3. **In den Programmiermodus schalten:** Taste `IO0` gedrückt halten, `EN` kurz antippen, dann `IO0` loslassen.
-4. **Installer öffnen:** [meistertr.github.io/TL1-installer](https://meistertr.github.io/TL1-installer/). Dort auf **Firmware installieren** klicken und den Anschluss des Adapters auswählen. Er heißt meist „CP2102“, „CH340“ oder „USB Serial Port“.
+4. **Installer öffnen:** [meistertr.github.io/TrailLight-Pro-installer](https://meistertr.github.io/TrailLight-Pro-installer/). Dort auf **Firmware installieren** klicken und den Anschluss des Adapters auswählen. Er heißt meist „CP2102“, „CH340“ oder „USB Serial Port“.
 5. **Installieren.** Der Dialog fragt, ob das Gerät vorher gelöscht werden soll. Beim ersten Mal ja. Wenn du später noch einmal flashst und WLAN und Fernbedienung behalten willst, dann nein.
 6. Nach etwa zwei Minuten ist alles drauf. Einmal `EN` drücken, das Gerät startet.
 
@@ -111,7 +111,7 @@ Die Beauty-R1 schläft schnell ein und taucht dann nicht in der Liste auf. Drüc
 
 <img src="ui-update.png" width="260" alt="Reiter Update: installierte Version, Erstellungsdatum, Größe und der Knopf Firmware-Datei wählen">
 
-1. **Datei holen:** Auf der [Installer-Seite](https://meistertr.github.io/TL1-installer/) die Version wählen und **firmware.bin laden** antippen. Das geht mit jedem Browser, auch am Handy.
+1. **Datei holen:** Auf der [Installer-Seite](https://meistertr.github.io/TrailLight-Pro-installer/) die Version wählen und **firmware.bin laden** antippen. Das geht mit jedem Browser, auch am Handy.
 2. **Mit dem Gerät verbinden**, bei Bedarf wieder ins WLAN `TrailLightPro` wechseln.
 3. ⚙️ → **Update** → **Firmware-Datei wählen** → **Aktualisierung starten**.
 4. Nach etwa 15 Sekunden ist die Firmware übertragen. Alle Leuchten gehen aus, das Gerät startet neu, und die Seite lädt sich von selbst.

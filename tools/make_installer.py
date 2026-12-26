@@ -5,7 +5,7 @@ Wird von .github/workflows/installer.yml aufgerufen, laeuft aber auch lokal:
 
     pio run -e lolin32
     pio run -e lolin32 -t buildfs
-    python tools/make_installer.py --repo ../TL1-installer
+    python tools/make_installer.py --repo ../TrailLight-Pro-installer
 
 Legt im Zielrepo einen Ordner je Firmware-Version an, schreibt dessen
 manifest.json und haelt versions.json sowie das Wurzel-manifest.json aktuell.

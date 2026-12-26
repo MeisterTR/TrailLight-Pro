@@ -3,7 +3,7 @@
 [← zurück zu Technik und Entwicklung](docs/Entwicklung.md)
 
 Ziel: Ein Release in diesem Repo baut Firmware und Dateisystem und
-legt sie im öffentlichen Repo `TL1-installer` ab. Wer die Firmware aufspielen
+legt sie im öffentlichen Repo `TrailLight-Pro-installer` ab. Wer die Firmware aufspielen
 will, geht auf eine Webseite, steckt USB an und klickt einmal.
 
 Dort liegen nur die Seite und die fertigen Binaries, der Quellcode bleibt in
@@ -20,7 +20,7 @@ diesem Repo.
 
 ### 1 · Öffentliches Repo anlegen
 
-Auf GitHub ein neues, **öffentliches** Repo `TL1-installer` anlegen — leer,
+Auf GitHub ein neues, **öffentliches** Repo `TrailLight-Pro-installer` anlegen — leer,
 ohne README. Es nimmt nur die Installer-Seite und die Binaries auf.
 
 Heißt es anders, muss `INSTALLER_REPO` in
@@ -37,8 +37,8 @@ tokens** → *Generate new token*:
 
 | Feld | Wert |
 |---|---|
-| Name | `TL1 Installer Deploy` |
-| Repository access | *Only select repositories* → `TL1-installer` |
+| Name | `TrailLight Pro Installer Deploy` |
+| Repository access | *Only select repositories* → `TrailLight-Pro-installer` |
 | Permissions → Contents | **Read and write** |
 | Expiration | so lang wie vertretbar — danach schlägt die Action fehl |
 
@@ -60,12 +60,12 @@ Das baut einmal ohne Release und füllt das Installer-Repo.
 
 ### 4 · Pages aktivieren
 
-Im Repo `TL1-installer` → Settings → Pages:
+Im Repo `TrailLight-Pro-installer` → Settings → Pages:
 
 - Source: *Deploy from a branch*
 - Branch: `main`, Ordner `/ (root)`
 
-Die Seite liegt danach unter `https://<dein-Name>.github.io/TL1-installer/`, bei mir also unter <https://meistertr.github.io/TL1-installer/>.
+Die Seite liegt danach unter `https://<dein-Name>.github.io/TrailLight-Pro-installer/`, bei mir also unter <https://meistertr.github.io/TrailLight-Pro-installer/>.
 
 > Pages braucht ein paar Minuten bis zum ersten Deploy. HTTPS ist Pflicht,
 > weil Browser den seriellen Zugriff sonst verweigern — Pages liefert das
@@ -132,14 +132,14 @@ pio run -e lolin32 && pio run -e lolin32 -t buildfs
 ```
 
 ```bash
-python tools/make_installer.py --repo ../TL1-installer-test
+python tools/make_installer.py --repo ../TrailLight-Pro-installer-test
 ```
 
 Dann `installer-page/index.html` dorthin kopieren und einen Server starten —
 über `file://` scheitern die `fetch`-Aufrufe:
 
 ```bash
-python -m http.server 8765 --directory ../TL1-installer-test
+python -m http.server 8765 --directory ../TrailLight-Pro-installer-test
 ```
 
 Zum echten Flashen muss die Seite über HTTPS laufen. `http://localhost` gilt
@@ -176,7 +176,7 @@ ESP32-S3 oder -C3 hätte den Bootloader bei `0x0`.
 ## Wenn etwas klemmt
 
 **Action bricht beim Push ab** — Token abgelaufen oder ohne *Contents: write*
-auf `TL1-installer`. Neu erzeugen und `INSTALLER_TOKEN` ersetzen.
+auf `TrailLight-Pro-installer`. Neu erzeugen und `INSTALLER_TOKEN` ersetzen.
 
 **Seite zeigt „keine Version"** — `versions.json` fehlt. Die Action einmal
 manuell laufen lassen.

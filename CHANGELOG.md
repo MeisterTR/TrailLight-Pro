@@ -1,6 +1,6 @@
 # Änderungen
 
-Alle nennenswerten Änderungen an TrailLight Pro. Fertige Dateien gibt es unter [Releases](../../releases) und auf der [Installer-Seite](https://meistertr.github.io/TL1-installer/).
+Alle nennenswerten Änderungen an TrailLight Pro. Fertige Dateien gibt es unter [Releases](../../releases) und auf der [Installer-Seite](https://meistertr.github.io/TrailLight-Pro-installer/).
 
 ## 2026.09.0340 (19.09.2026)
 
