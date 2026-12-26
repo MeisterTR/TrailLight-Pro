@@ -117,7 +117,7 @@ Erprobt an meinem eigenen Gerät: Weboberfläche, Flashen im Browser, Updates ü
 | **Zwei Widerstände** | 47 kΩ und 10 kΩ, für die Akkuanzeige |
 | **Kabel** | sieben Adern und Masse zur Steckdose, dazu Plus und Minus vom Akku |
 | **Gehäuse** | aus dem 3D-Drucker, siehe unten |
-| **Schrauben** | 3 × M5 × 30 mm für die Steckdose, 4 × M4 × 35 mm und 2 × M4 × 12 mm mit Senkkopf für die Deckel |
+| **Schrauben** | 3 × M5 × 30 mm mit Muttern für die Steckdose, 4 × M4 × 35 mm und 2 × M4 × 12 mm mit Senkkopf für die Deckel |
 | **Einschmelzmuttern** | 6 × M4, sie sitzen im Gehäuse und halten die Deckelschrauben |
 | **USB-Seriell-Adapter** | 3,3 V, zum Beispiel mit CP2102, CH340 oder FTDI. Nur für das erste Flashen |
 | **Bluetooth-Fernbedienung** (optional) | Selfie-Fernbedienung mit Steuerkreuz und sieben Tasten, meldet sich als `BLE-M3` oder `Beauty-R1` |

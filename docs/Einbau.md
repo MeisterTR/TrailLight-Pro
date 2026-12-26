@@ -108,7 +108,7 @@ Der Schließer (**NO**) jedes Relais kommt an den passenden Stift:
 ### Zusammenbau
 
 - Zuerst sechs Einschmelzmuttern M4 mit dem Lötkolben ins Gehäuse drücken.
-- Die Steckdose mit drei Schrauben M5 × 30 mm aufs Unterteil schrauben.
+- Die Steckdose mit drei Schrauben M5 × 30 mm und Muttern aufs Unterteil schrauben.
 - Abstand zwischen Lötseite und Gehäuseboden lassen, die 12-V-Schiene trägt auf.
 - Den Kabelbaum gegen Zug sichern.
 - Zum Schluss die Deckel aufschrauben, mit Senkkopfschrauben: oben vier M4 × 35 mm, neben der Steckdose zwei M4 × 12 mm.
