@@ -1,6 +1,6 @@
 # Änderungen
 
-Alle nennenswerten Änderungen an TrailLight Pro. Fertige Dateien gibt es unter [Releases](../../releases) und auf [tlp.i-rensen.de](https://tlp.i-rensen.de/).
+Alle nennenswerten Änderungen an TrailLight Pro. Fertige Dateien gibt es unter [Releases](../../releases) und auf der [Installer-Seite](https://meistertr.github.io/TL1-installer/).
 
 ## 2026.09.0340 (19.09.2026)
 
@@ -43,7 +43,6 @@ Große Durchsicht des gesamten Codes, 41 von 44 gefundenen Punkten sind behoben.
 
 ### Neu
 - Jeder Push wird automatisch gebaut und getestet.
-- Die Installer-Seite hat eine eigene Adresse: [tlp.i-rensen.de](https://tlp.i-rensen.de/).
 
 ## 2026.09.0215 (13.09.2026)
 
