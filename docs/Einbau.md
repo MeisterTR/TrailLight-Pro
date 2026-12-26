@@ -77,9 +77,9 @@ Halte die Drähte kurz und isoliere sie mit Schrumpfschlauch. Ein Kondensator mi
 3. Vom Schalter zum **12-V-Eingang der Platine** (Klemme für 7 bis 30 V).
 4. Minuspol des Akkus an **GND** der Platine.
 
-Durch Schalter und Kabel fließt der Strom aller Lampen, bei 60 W sind das gut 5 A. Viele runde Schalter mit 16 mm sind nur für 3 A gebaut, schau vorher ins Datenblatt. Für Plus und Minus vom Akku empfehle ich mindestens 1,5 mm².
+Durch Schalter und Kabel fließt der Strom aller Lampen, bei 60 W sind das gut 5 A. Das Loch im Gehäuse hat 15 mm. Viele runde Schalter in dieser Größe sind nur für 3 A gebaut, schau vorher ins Datenblatt. Für Plus und Minus vom Akku empfehle ich mindestens 1,5 mm².
 
-Geladen wird mit dem 12,6-V-Ladegerät am Ladeanschluss des Akkupacks.
+Geladen wird mit dem 12,6-V-Ladegerät. Der Ladestecker des Akkus kommt durch das 11-mm-Loch im Mittelteil nach außen.
 
 ### Steckdose
 
@@ -107,11 +107,17 @@ Der Schließer (**NO**) jedes Relais kommt an den passenden Stift:
 
 ### Zusammenbau
 
-- Zuerst sechs Einschmelzmuttern M4 mit dem Lötkolben ins Gehäuse drücken.
-- Die Steckdose mit drei Schrauben M5 × 30 mm und Muttern aufs Unterteil schrauben.
-- Abstand zwischen Lötseite und Gehäuseboden lassen, die 12-V-Schiene trägt auf.
-- Den Kabelbaum gegen Zug sichern.
-- Zum Schluss die Deckel aufschrauben, mit Senkkopfschrauben: oben vier M4 × 35 mm, neben der Steckdose zwei M4 × 12 mm.
+Das Gehäuse besteht aus Boden, Mittelteil und Deckel.
+
+1. Sechs Einschmelzmuttern M4 mit dem Lötkolben in den Boden drücken.
+2. Steckdose mit drei Schrauben M5 × 30 mm und Muttern aufs Mittelteil schrauben, dann Schalter und LED einsetzen.
+3. Der Akku kommt ins Mittelteil, das Fach misst etwa 56 × 71 × 22 mm. Den Sicherungshalter daneben einkleben.
+4. Die Platine liegt lose im Boden. Isoliere vorher ihre Lötseite, denn die 12-V-Schiene liegt dort offen.
+5. Den Kabelbaum gegen Zug sichern.
+6. Mittelteil und Deckel aufschrauben, mit Senkkopfschrauben: vier M4 × 35 mm durch den Deckel, zwei M4 × 12 mm neben der Steckdose.
+7. Die vier Füße aus TPU an die unteren Ecken kleben.
+
+**Fernbedienung am Deckel:** Es gibt einen Deckel mit eingelassenem Magneten (10 × 2 mm). Der Gegenmagnet wird in die Fernbedienung geklebt. Prüf vor dem Kleben, welche Seite angezogen wird.
 
 ## Erster Test
 
