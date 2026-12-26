@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 
-REPO_URL = "https://github.com/MeisterTR/TL1"
+REPO_URL = "https://github.com/MeisterTR/TrailLight-Pro"
 
 
 def fail(msg):

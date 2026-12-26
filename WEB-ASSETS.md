@@ -1,10 +1,12 @@
 # Wie die Weboberfläche aufs Gerät kommt
 
+[← zurück zu Technik und Entwicklung](docs/Entwicklung.md)
+
 Seit dem Umbau vom 15.09.2026 liegen CSS und JavaScript **in der Firmware**,
 nicht mehr im Dateisystem. Damit besteht ein vollständiges Update aus einer
 einzigen Datei — und genau darauf setzt die Aktualisierung über die
 Weboberfläche auf: hochgeladen wird die `firmware.bin`, sonst nichts.
-(Siehe [Firmware aktualisieren](README.md#firmware-aktualisieren).)
+(Siehe [Updates](docs/Einrichtung.md#updates).)
 
 Ohne den Umbau ginge das gar nicht. Zwei App-Slots für OTA passen nur mit
 `min_spiffs.csv` ins 4-MB-Flash, und dort bleiben 128 KB für das
@@ -71,12 +73,14 @@ per `String` im Heap zusammensetzt, kostet das praktisch kein RAM.
 
 ## Zahlen
 
+Stand 2026.09.0340:
+
 | | |
 |---|---|
-| `script.js` | 34.905 → **10.258 B** (70 % gespart) |
-| `style.min.css` | 11.643 → **4.337 B** (62 % gespart) |
-| `firmware.bin` | **1.217.232 B** |
-| App-Slot (`min_spiffs.csv`) | 1.966.080 B, Auslastung **61,9 %** |
+| `script.js` | 38.142 → **11.506 B** (70 % gespart) |
+| `style.min.css` | 14.400 → **5.262 B** (63 % gespart) |
+| `firmware.bin` | **1.223.920 B** |
+| App-Slot (`min_spiffs.csv`) | 1.966.080 B, Auslastung **62,3 %** |
 | SPIFFS-Nutzdaten | nur noch `logo-192.png`, **15.876 B** von 131.072 |
 
 Der Zuwachs der Firmware entspricht genau den beiden gzip-Blöcken. Im fertigen
@@ -126,7 +130,7 @@ harter Reload hilft.
   vom Manifest referenziert, für einen PWA-Installationsweg, den das Gerät
   ohne HTTPS gar nicht anbieten kann. Mit `min_spiffs.csv` stehen nur noch
   128 KB zur Verfügung — es hätte nicht mehr hineingepasst.
-- **Am Gerät geprüft.** Ausgeliefert werden 4.337 B CSS und 10.258 B JS mit
+- **Am Gerät geprüft.** Ausgeliefert wurden beim Umbau 4.337 B CSS und 10.258 B JS mit
   `Content-Encoding: gzip`, entpackt byteidentisch zu den Quellen in `web/`
   (gleiche SHA-1). Zehn gleichzeitige Seitenabrufe liefern jetzt zehnmal
   HTTP 200, vorher waren drei davon 503 — die Assets belasten den Heap nicht
@@ -136,7 +140,3 @@ harter Reload hilft.
 
 - **Die Logos ließen sich ebenfalls einbetten.** Dann entfiele die
   SPIFFS-Partition ganz, und mit ihr der zweite Upload beim Erstflashen.
-
-Der Hintergrund stand im Code-Review vom 13.09.2026, Befunde 27 (Heap-Aufbau
-der HTML-Seite) und 41 (tote Reste). Die Datei ist inzwischen entfernt, ihr
-Inhalt steht in Commit `40fb0f1`.

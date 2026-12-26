@@ -1,11 +1,13 @@
 # Web-Installer einrichten
 
-Ziel: Ein Release in diesem (privaten) Repo baut Firmware und Dateisystem und
+[← zurück zu Technik und Entwicklung](docs/Entwicklung.md)
+
+Ziel: Ein Release in diesem Repo baut Firmware und Dateisystem und
 legt sie im öffentlichen Repo `TL1-installer` ab. Wer die Firmware aufspielen
 will, geht auf eine Webseite, steckt USB an und klickt einmal.
 
-Der Quellcode bleibt dabei privat — nur die fertigen Binaries werden
-veröffentlicht.
+Dort liegen nur die Seite und die fertigen Binaries, der Quellcode bleibt in
+diesem Repo.
 
 > **Das ist kein OTA.** Web Serial läuft über USB-Kabel, in Chrome oder Edge
 > am Rechner. Es ersetzt den Erst-Flash, nicht das Update über WLAN. Beides
@@ -80,7 +82,7 @@ Die Seite liegt danach unter `https://tlp.i-rensen.de/`.
 
 Mehr ist es nicht — Tag, Release-Text und Installer entstehen im Lauf. Was
 dabei passiert, steht in
-[README → Release veröffentlichen](README.md#release-veröffentlichen).
+[Release veröffentlichen](docs/Entwicklung.md#release-veröffentlichen).
 
 Der Tag wird aus `FW_VERSION` gesetzt, nicht umgekehrt. Gibt es ihn schon,
 passiert beim Push nichts weiter — etwa bei einem Doku-Commit nach dem
@@ -199,4 +201,4 @@ einspielen, weil das neue Abbild in eine Partition müsste, die es auf dem
 alten Schema noch nicht gibt.
 
 Ist das Schema einmal drauf, braucht es kein Kabel mehr:
-[README → Firmware aktualisieren](README.md#firmware-aktualisieren).
+[Updates](docs/Einrichtung.md#updates).

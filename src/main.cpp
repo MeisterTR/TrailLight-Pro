@@ -51,7 +51,7 @@ const float VOLTAGE_MAX = 2.10;   // 100% - Akku voll
 // fertige Spannung mit.
 // ACHTUNG: Der verbaute Teiler aus 47 k und 10 k hat rechnerisch 5,7, nicht
 // 6 — die Anzeige liegt damit rund 5 % zu hoch. Welcher Wert richtig ist,
-// haengt am tatsaechlich verbauten Akku; siehe docs/HARDWARE.md.
+// haengt am tatsaechlich verbauten Akku; siehe docs/Einbau.md.
 #define BATTERY_DIVIDER 6.0f
 
 // Schwellen fuer den Akkuzustand. Ebenfalls nur hier: LED, Chipfarbe und
@@ -1603,7 +1603,7 @@ void setup() {
   //
   // Das Strapping-Problem an GPIO 12 (MTDI) löst das NICHT: dessen Pegel
   // wird vor dem ersten Befehl gelatcht, dafür braucht es einen externen
-  // Pulldown (siehe docs/HARDWARE.md).
+  // Pulldown (siehe docs/Einbau.md).
   setupPins();
 
   Serial.begin(115200);
