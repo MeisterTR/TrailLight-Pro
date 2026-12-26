@@ -107,7 +107,7 @@ Der Schließer (**NO**) jedes Relais kommt an den passenden Stift:
 
 ### Zusammenbau
 
-Das Gehäuse besteht aus Boden, Mittelteil und Deckel.
+Das Gehäuse besteht aus Boden, Mittelteil und Deckel. Die Druckdateien liegen auf [MakerWorld](https://makerworld.com/de/models/3918781-traillight-pro-gehause).
 
 1. Sechs Einschmelzmuttern M4 mit dem Lötkolben in den Boden drücken.
 2. Steckdose mit drei Schrauben M5 × 30 mm und Muttern aufs Mittelteil schrauben, dann Schalter und LED einsetzen.

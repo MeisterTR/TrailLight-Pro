@@ -120,14 +120,14 @@ Erprobt an meinem eigenen Gerät: Weboberfläche, Flashen im Browser, Updates ü
 | **LED** | grün, 5 mm, dazu ein Widerstand mit 220 Ω |
 | **Zwei Widerstände** | 47 kΩ und 10 kΩ, für die Akkuanzeige |
 | **Kabel** | sieben Adern und Masse zur Steckdose, dazu Plus und Minus vom Akku |
-| **Gehäuse** | aus dem 3D-Drucker: Boden, Mittelteil und Deckel, dazu vier Füße aus TPU und der Sicherungshalter. Siehe unten |
+| **Gehäuse** | aus dem 3D-Drucker: Boden, Mittelteil und Deckel, dazu vier Füße aus TPU und der Sicherungshalter. [Druckdateien auf MakerWorld](https://makerworld.com/de/models/3918781-traillight-pro-gehause) |
 | **Schrauben** | 3 × M5 × 30 mm mit Muttern für die Steckdose, 4 × M4 × 35 mm und 2 × M4 × 12 mm mit Senkkopf für die Deckel |
 | **Einschmelzmuttern** | 6 × M4, sie sitzen im Gehäuse und halten die Deckelschrauben |
 | **USB-Seriell-Adapter** | 3,3 V, zum Beispiel mit CP2102, CH340 oder FTDI. Nur für das erste Flashen |
 | **Bluetooth-Fernbedienung** (optional) | Selfie-Fernbedienung mit Steuerkreuz und sieben Tasten, meldet sich als `BLE-M3` oder `Beauty-R1` |
 | **Zwei Magnete** (optional) | einer mit 10 × 2 mm für den Deckel, dazu ein Gegenstück für die Fernbedienung. So hält sie auf dem Gerät |
 
-**Gehäuse:** Die Druckdateien kommen auf MakerWorld, der Link folgt an dieser Stelle. Du kannst das Gehäuse auch bei mir anfragen, am einfachsten über ein [Issue](../../issues).
+**Gehäuse:** Die Druckdateien gibt es auf [MakerWorld](https://makerworld.com/de/models/3918781-traillight-pro-gehause), mit Druckhinweisen und allen Platten. Du kannst das Gehäuse auch bei mir anfragen, am einfachsten über ein [Issue](../../issues).
 
 ## In vier Schritten nachbauen
 
